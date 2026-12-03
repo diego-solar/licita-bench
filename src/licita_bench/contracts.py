@@ -39,9 +39,10 @@ RUBROS: tuple[str, ...] = tuple(
 )
 Rubro = Literal[RUBROS]  # type: ignore[valid-type]
 
-# UnidadTiempoDuracionContrato codes. Inferred from value spreads in 2025-3
-# (code 4 carries 12/24/36, code 2 carries 30/60/90/120) and matching text.
-MONTHS_PER_UNIT = {"1": 1 / 720, "2": 1 / 30, "3": 7 / 30, "4": 1.0}
+# UnidadTiempoDuracionContrato codes, inferred from 2025-3: code 4 carries
+# 12/24/36 with "N meses" in the text, code 2 carries 30/60/90/120 with "N dias".
+# Codes 1 and 3 have no text evidence yet, so they stay unmapped (null).
+MONTHS_PER_UNIT = {"2": 1 / 30, "4": 1.0}
 
 # The portal leaks unrendered template keys into CriteriosEvaluacion.
 TEMPLATE_JUNK = re.compile(r"^Award(PRE)?Criteria\.Text\d+$")

@@ -40,7 +40,7 @@ def predict(client: anthropic.Anthropic, model: str, item: BenchItem) -> Predict
     try:
         response = client.messages.parse(
             model=model,
-            max_tokens=4096,
+            max_tokens=16000,
             system=SYSTEM,
             messages=[{"role": "user", "content": _prompt(item)}],
             output_format=TenderProfile,
@@ -52,6 +52,9 @@ def predict(client: anthropic.Anthropic, model: str, item: BenchItem) -> Predict
     usage = {"input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens}
     if response.stop_reason == "refusal":
         return Prediction(code=item.code, model=model, outcome="refusal", **usage)
+    if response.stop_reason != "end_turn" or response.parsed_output is None:
+        error = f"stop_reason={response.stop_reason}, parsed={response.parsed_output is not None}"
+        return Prediction(code=item.code, model=model, outcome="invalid", error=error, **usage)
     return Prediction(code=item.code, model=model, outcome="ok", profile=response.parsed_output, **usage)
 
 

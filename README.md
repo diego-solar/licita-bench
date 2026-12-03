@@ -39,7 +39,7 @@ The source is ChileCompra's Descarga Masiva, `https://transparenciachc.blob.core
 | `Estado Oferta` (accepted/rejected) vs `Oferta seleccionada` (won) | separate `accepted` and `selected` flags: a bidder is not a supplier |
 | `Readjudicada en Id …` appended to the name | `readjudicated_as` |
 | Region names with trailing spaces and variant spellings | one of 16 canonical regions, or null |
-| Duration as amount + numeric unit code | `duration_months`. Unit codes 1–4 = hours/days/weeks/months, inferred from value distributions |
+| Duration as amount + numeric unit code | `duration_months`. Code 2 = days and code 4 = months, inferred from values and matching text. Codes 1 and 3 are unmapped and become null |
 | `Obras` coded `0`/`2` | `is_works: bool` |
 | Category (`Rubro1`) outside the known taxonomy | validation error, so a taxonomy change fails loudly |
 
@@ -67,6 +67,8 @@ That's why agreement with silver is a lower bound on accuracy in some cases and 
 ## Roadmap
 
 - [ ] Hand-audit ~150 rows to estimate silver noise per field
+- [ ] Stratify the sample toward works tenders (14 of 300 today, so `is_works` precision and recall have wide intervals)
+- [ ] Map duration unit codes 1 and 3 once text evidence settles them
 - [ ] Results table across Claude models and effort levels, with cost per 1k tenders
 - [ ] Batch API runs for the full month
 - [ ] More months, and a drift check on the taxonomy and column set

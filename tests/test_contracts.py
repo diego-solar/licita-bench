@@ -109,7 +109,7 @@ def test_region_names_canonicalize(tmp_path, raw, region):
 
 @pytest.mark.parametrize(
     ("amount", "unit", "months"),
-    [("24", "4", 24.0), ("3", "3", 0.7), ("0", "4", None), ("-1", "2", None), ("12", "", None)],
+    [("24", "4", 24.0), ("3", "3", None), ("24", "1", None), ("0", "4", None), ("-1", "2", None), ("12", "", None)],
 )
 def test_duration_units_convert_to_months(tmp_path, amount, unit, months):
     row = BASE | {"TiempoDuracionContrato": amount, "UnidadTiempoDuracionContrato": unit}
