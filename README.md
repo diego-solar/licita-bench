@@ -1,0 +1,76 @@
+# licita-bench
+
+An open benchmark for structured extraction from Chilean public tenders, built on [Mercado Público](https://www.mercadopublico.cl) open data.
+
+Chile publishes every public tender as monthly bulk files. Each tender comes with a free-text name and description, plus structured fields that the buying agency fills in: whether it's public works, the product categories, the buyer's region, the contract duration. licita-bench asks an LLM to recover those structured fields from the text alone and scores it against what the portal recorded. You get a field-level eval with no hand labeling, and every number is reproducible from committed files.
+
+## Why
+
+- **For people who use procurement data.** Many tenders are miscategorized, have no duration, or sit under a region that differs from where the work happens. A model that reads the text is one way to find and fix those records. This bench measures how far you can trust it.
+- **For eval practice.** The portal's structured fields are *silver* labels. They're free and plentiful, but they aren't ground truth. The bench reports model-vs-silver agreement. A planned hand audit will measure how noisy silver itself is, so the two sources of error stay separate.
+
+Existing Mercado Público projects are API clients and SDKs. This one is about data contracts and evaluation.
+
+## Quickstart
+
+```bash
+pip install -e ".[dev]"
+pytest -q
+
+licita build 2025-3 -n 300                     # downloads the month (~19 MB), samples 300 awarded tenders
+licita extract bench/inputs-2025-3.jsonl --model claude-opus-5-5 --limit 50   # needs Anthropic credentials
+licita eval bench/inputs-2025-3.jsonl          # scores every file in bench/predictions/, no API key needed
+```
+
+`extract` caches one JSON line per tender under `bench/predictions/<model>.jsonl`. Reruns only call the API for rows that are missing or that failed.
+
+## Data source
+
+The source is ChileCompra's Descarga Masiva, `https://transparenciachc.blob.core.windows.net/lic-da/{year}-{month}.zip`. It needs no credentials. One zipped CSV per month, `;`-delimited, cp1252-encoded. One row is a tender × line item × offer, so a single month holds about 177k rows for about 8.5k tenders.
+
+## Data contracts
+
+`src/licita_bench/contracts.py` parses the raw rows once, at the boundary, into `Tender → LineItem → Offer`. Each quirk below has a test in `tests/test_contracts.py`.
+
+| Quirk in the raw file | Contract |
+| --- | --- |
+| cp1252 with a few bytes cp1252 can't decode (double-encoded UTF-8) | decode with replacement and count those bytes in the build manifest |
+| Template keys such as `AwardCriteria.Text5` in `CriteriosEvaluacion` | dropped from `evaluation_criteria` |
+| `Estado Oferta` (accepted/rejected) vs `Oferta seleccionada` (won) | separate `accepted` and `selected` flags: a bidder is not a supplier |
+| `Readjudicada en Id …` appended to the name | `readjudicated_as` |
+| Region names with trailing spaces and variant spellings | one of 16 canonical regions, or null |
+| Duration as amount + numeric unit code | `duration_months`. Unit codes 1–4 = hours/days/weeks/months, inferred from value distributions |
+| `Obras` coded `0`/`2` | `is_works: bool` |
+| Category (`Rubro1`) outside the known taxonomy | validation error, so a taxonomy change fails loudly |
+
+## What gets scored
+
+The model sees `<name>` and `<description>` and returns a Pydantic `TenderProfile` through structured outputs:
+
+| Field | Silver source | Metrics |
+| --- | --- | --- |
+| `is_works` | `Obras` | accuracy, precision, recall (works is about 5% of tenders) |
+| `rubros` | set of `Rubro1` over line items (58 categories) | exact-set match, micro precision/recall |
+| `region` | `RegionUnidad` of the buying unit | accuracy and abstention, over rows with a known region |
+| `duration_months` | `TiempoDuracionContrato` + unit | within ±0.5 months, abstention, and *invented* (a value predicted where silver has none) |
+
+Field metrics are computed over rows with a valid prediction. Refusals, schema failures, API errors and missing rows are reported as separate outcome rates. Every rate carries a 95% Wilson interval. No refusal fallback is configured, because a fallback would silently swap the model under test.
+
+## Known limits of the silver labels
+
+- `region` is the buying unit's region. A ministry in Santiago can tender work in Aysén.
+- `duration_months` is often set in the attached bases, not in the description. When the model abstains on those rows, it's behaving correctly.
+- `rubros` comes from item-level product codes the buyer picked. A buyer can pick the wrong code.
+
+That's why agreement with silver is a lower bound on accuracy in some cases and an upper bound in others. Separating the two is the job of the hand audit on the roadmap.
+
+## Roadmap
+
+- [ ] Hand-audit ~150 rows to estimate silver noise per field
+- [ ] Results table across Claude models and effort levels, with cost per 1k tenders
+- [ ] Batch API runs for the full month
+- [ ] More months, and a drift check on the taxonomy and column set
+
+## License
+
+MIT for code. Tender data is public information published by ChileCompra.
