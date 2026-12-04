@@ -14,14 +14,14 @@ every failure is recorded as its own outcome instead.
 
 How each provider's response maps to an outcome:
 
-| outcome   | anthropic                          | OpenAI-compatible (OpenAI, Ollama, vLLM)                  |
+| outcome   | anthropic                          | OpenAI-compatible (OpenAI, Ollama, llama.cpp, vLLM)       |
 | --------- | ---------------------------------- | --------------------------------------------------------- |
 | ok        | end_turn and a parsed profile      | finish_reason=stop and content validates as TenderProfile |
 | refusal   | stop_reason=refusal                | message.refusal set, or finish_reason=content_filter      |
 | invalid   | truncated, unparsed or invalid     | any other finish_reason (length), or content fails Pydantic |
 | api_error | HTTP error status                  | HTTP error status                                         |
 
-Local servers (Ollama, vLLM) never refuse, so their refusal rate is 0 by
+Local servers (Ollama, llama.cpp, vLLM) never refuse, so their refusal rate is 0 by
 construction. They enforce the schema as a decoding grammar without showing it
 to the model, so the OpenAI-compatible prompt carries the schema as text: the
 model must read the 58 rubro names before it can pick one. Connection errors
@@ -64,6 +64,7 @@ LOCAL = {"max_tokens": 2048, "temperature": 0}
 OPENAI_COMPATIBLE = {
     "openai": ("https://api.openai.com/v1", {"max_completion_tokens": MAX_TOKENS}),
     "ollama": ("http://localhost:11434/v1", LOCAL),
+    "llamacpp": ("http://localhost:8080/v1", LOCAL),
 }
 
 

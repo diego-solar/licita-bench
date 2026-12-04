@@ -66,6 +66,7 @@ def server(monkeypatch):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{httpd.server_port}/v1"
     monkeypatch.setenv("OLLAMA_BASE_URL", url)
+    monkeypatch.setenv("LLAMACPP_BASE_URL", url)
     monkeypatch.setenv("OPENAI_BASE_URL", url)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     yield stub
@@ -103,6 +104,18 @@ def test_openai_sends_key_and_completion_token_cap(server):
     assert req.headers["Authorization"] == "Bearer sk-test"
     assert "max_completion_tokens" in req.body and "max_tokens" not in req.body
     assert "temperature" not in req.body  # some OpenAI reasoning models reject it
+
+
+def test_llamacpp_sends_local_options_and_optional_key(server, monkeypatch):
+    monkeypatch.setenv("LLAMACPP_API_KEY", "lk-test")  # llama-server --api-key
+    server.reply = (200, completion(PROFILE.model_dump_json()))
+    pred = backend("llamacpp:qwen2.5-3b")(ITEM)
+    assert pred.outcome == "ok" and pred.model == "qwen2.5-3b"
+    [req] = server.requests
+    assert req.path == "/v1/chat/completions"
+    assert req.headers["Authorization"] == "Bearer lk-test"
+    assert 1240 < req.body["max_tokens"] <= 4096 and req.body["temperature"] == 0
+    assert req.body["response_format"]["json_schema"]["schema"]["properties"]["rubros"]["items"]["enum"] == list(RUBROS)
 
 
 OUT_OF_ENUM = json.dumps({"is_works": False, "rubros": ["NOT A RUBRO"], "region": None, "duration_months": None})
