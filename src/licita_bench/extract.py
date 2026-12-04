@@ -1,25 +1,64 @@
-"""Run a Claude model over the bench inputs and cache each outcome as one JSONL line.
+"""Run a model over the bench inputs and cache each outcome as one JSONL line.
 
-Outcomes are cached per (model, code), so a rerun only calls the API for missing
+The model is a backing service named by a spec, `<provider>:<model>`, such as
+`anthropic:claude-opus-5-5` or `ollama:qwen2.5:3b`. Credentials and endpoints come
+from the environment: the Anthropic SDK reads ANTHROPIC_API_KEY, and each
+OpenAI-compatible provider reads `<PROVIDER>_BASE_URL` and `<PROVIDER>_API_KEY`.
+The anthropic package is imported only for an anthropic spec, so a local run needs
+neither the package nor a key.
+
+Outcomes are cached per (model, code), so a rerun only calls the model for missing
 rows, and `licita eval` works from committed predictions with no API key.
-No refusal fallback is configured: a fallback would silently swap the model
-under test, so a refusal is recorded as its own outcome instead.
+No fallback is configured: a fallback would silently swap the model under test, so
+every failure is recorded as its own outcome instead.
+
+How each provider's response maps to an outcome:
+
+| outcome   | anthropic                          | OpenAI-compatible (OpenAI, Ollama, vLLM)                  |
+| --------- | ---------------------------------- | --------------------------------------------------------- |
+| ok        | end_turn and a parsed profile      | finish_reason=stop and content validates as TenderProfile |
+| refusal   | stop_reason=refusal                | message.refusal set, or finish_reason=content_filter      |
+| invalid   | truncated, unparsed or invalid     | any other finish_reason (length), or content fails Pydantic |
+| api_error | HTTP error status                  | HTTP error status                                         |
+
+Local servers (Ollama, vLLM) never refuse, so their refusal rate is 0 by
+construction. They enforce the schema as a decoding grammar without showing it
+to the model, so the OpenAI-compatible prompt carries the schema as text: the
+model must read the 58 rubro names before it can pick one. Connection errors
+and timeouts are not outcomes; they stop the run, and a rerun resumes it.
 """
 
 import json
-from collections.abc import Iterable
+import os
+import re
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-import anthropic
 from pydantic import BaseModel, ValidationError
 
 from licita_bench.profile import BenchItem, TenderProfile
+
+if TYPE_CHECKING:
+    import anthropic
 
 SYSTEM = """You classify Chilean public procurement tenders from Mercado Público.
 Read the tender's name and description and fill in the profile.
 Use only what the text states or clearly implies. When the text does not give a
 region or a contract duration, return null for it rather than guessing."""
+
+MAX_TOKENS = 16000
+SCHEMA = {**TenderProfile.model_json_schema(), "additionalProperties": False}
+SYSTEM_WITH_SCHEMA = f"{SYSTEM}\n\nReply with one JSON object matching this JSON schema:\n{json.dumps(SCHEMA, ensure_ascii=False)}"
+
+# provider -> (default base URL, request field that caps output tokens).
+# OpenAI's reasoning models reject max_tokens; Ollama ignores max_completion_tokens.
+OPENAI_COMPATIBLE = {
+    "openai": ("https://api.openai.com/v1", "max_completion_tokens"),
+    "ollama": ("http://localhost:11434/v1", "max_tokens"),
+}
 
 
 class Prediction(BaseModel):
@@ -32,15 +71,20 @@ class Prediction(BaseModel):
     output_tokens: int = 0
 
 
+Predict = Callable[[BenchItem], Prediction]
+
+
 def _prompt(item: BenchItem) -> str:
     return f"<name>{item.name}</name>\n<description>{item.description}</description>"
 
 
-def predict(client: anthropic.Anthropic, model: str, item: BenchItem) -> Prediction:
+def predict_anthropic(client: "anthropic.Anthropic", model: str, item: BenchItem) -> Prediction:
+    import anthropic
+
     try:
         response = client.messages.parse(
             model=model,
-            max_tokens=16000,
+            max_tokens=MAX_TOKENS,
             system=SYSTEM,
             messages=[{"role": "user", "content": _prompt(item)}],
             output_format=TenderProfile,
@@ -58,6 +102,57 @@ def predict(client: anthropic.Anthropic, model: str, item: BenchItem) -> Predict
     return Prediction(code=item.code, model=model, outcome="ok", profile=response.parsed_output, **usage)
 
 
+def predict_chat(base_url: str, api_key: str | None, limit_field: str, model: str, item: BenchItem) -> Prediction:
+    """One OpenAI-compatible chat completion, constrained to TenderProfile's JSON schema."""
+    body = {
+        "model": model,
+        limit_field: MAX_TOKENS,
+        "messages": [{"role": "system", "content": SYSTEM_WITH_SCHEMA}, {"role": "user", "content": _prompt(item)}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "TenderProfile", "strict": True, "schema": SCHEMA}},
+    }
+    headers = {"Content-Type": "application/json"} | ({"Authorization": f"Bearer {api_key}"} if api_key else {})
+    request = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", json.dumps(body).encode(), headers)
+    try:
+        with urllib.request.urlopen(request, timeout=900) as r:
+            response = json.load(r)
+    except urllib.error.HTTPError as e:
+        return Prediction(code=item.code, model=model, outcome="api_error", error=f"{e.code}: {e.read().decode(errors='replace')}"[:500])
+    usage = response.get("usage") or {}
+    tokens = {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)}
+    choice = response["choices"][0]
+    if choice["message"].get("refusal") or choice["finish_reason"] == "content_filter":
+        return Prediction(code=item.code, model=model, outcome="refusal", error=choice["message"].get("refusal"), **tokens)
+    if choice["finish_reason"] != "stop":
+        return Prediction(code=item.code, model=model, outcome="invalid", error=f"finish_reason={choice['finish_reason']}", **tokens)
+    try:
+        profile = TenderProfile.model_validate_json(choice["message"]["content"] or "")
+    except ValidationError as e:
+        return Prediction(code=item.code, model=model, outcome="invalid", error=str(e)[:500], **tokens)
+    return Prediction(code=item.code, model=model, outcome="ok", profile=profile, **tokens)
+
+
+def backend(spec: str) -> Predict:
+    """Resolve `<provider>:<model>` to a predict function. Splits on the first colon only."""
+    provider, _, model = spec.partition(":")
+    if provider == "anthropic" and model:
+        import anthropic
+
+        client = anthropic.Anthropic()
+        return lambda item: predict_anthropic(client, model, item)
+    if provider in OPENAI_COMPATIBLE and model:
+        default_url, limit_field = OPENAI_COMPATIBLE[provider]
+        base_url = os.environ.get(f"{provider.upper()}_BASE_URL", default_url)
+        api_key = os.environ.get(f"{provider.upper()}_API_KEY")
+        return lambda item: predict_chat(base_url, api_key, limit_field, model, item)
+    providers = ", ".join(["anthropic", *OPENAI_COMPATIBLE])
+    raise ValueError(f"model spec must be <provider>:<model> with provider one of {providers}; got {spec!r}")
+
+
+def filename(spec: str) -> str:
+    """A predictions file name for a spec. Colons and slashes are not portable in file names."""
+    return re.sub(r"[^\w.-]+", "-", spec) + ".jsonl"
+
+
 def load_predictions(path: Path) -> dict[str, Prediction]:
     if not path.exists():
         return {}
@@ -65,17 +160,16 @@ def load_predictions(path: Path) -> dict[str, Prediction]:
     return {p.code: p for p in (Prediction.model_validate_json(line) for line in lines if line)}
 
 
-def run(items: Iterable[BenchItem], model: str, out: Path) -> int:
-    """Predict every item without a cached ok/refusal outcome. Returns the number of API calls."""
+def run(items: Iterable[BenchItem], predict: Predict, out: Path) -> int:
+    """Predict every item without a cached ok/refusal outcome. Returns the number of model calls."""
     done = {c for c, p in load_predictions(out).items() if p.outcome in ("ok", "refusal")}
-    client = anthropic.Anthropic()
     out.parent.mkdir(parents=True, exist_ok=True)
     calls = 0
     with out.open("a", encoding="utf-8") as f:
         for item in items:
             if item.code in done:
                 continue
-            f.write(predict(client, model, item).model_dump_json() + "\n")
+            f.write(predict(item).model_dump_json() + "\n")
             f.flush()
             calls += 1
     return calls

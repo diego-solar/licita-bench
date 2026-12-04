@@ -14,15 +14,28 @@ Existing Mercado Público projects are API clients and SDKs. This one is about d
 ## Quickstart
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev]"                        # or ".[anthropic]" for Claude runs, or no extra for local-only runs
 pytest -q
 
 licita build 2025-3 -n 300                     # downloads the month (~19 MB), samples 300 awarded tenders
-licita extract bench/inputs-2025-3.jsonl --model claude-opus-5-5 --limit 50   # needs Anthropic credentials
+licita extract bench/inputs-2025-3.jsonl --model anthropic:claude-opus-5-5 --limit 50   # needs ANTHROPIC_API_KEY
+licita extract bench/inputs-2025-3.jsonl --model ollama:qwen2.5:3b --limit 30           # local, no key
 licita eval bench/inputs-2025-3.jsonl          # scores every file in bench/predictions/, no API key needed
 ```
 
-`extract` caches one JSON line per tender under `bench/predictions/<model>.jsonl`. Reruns only call the API for rows that are missing or that failed.
+`extract` caches one JSON line per tender under `bench/predictions/<provider>-<model>.jsonl`. Reruns only call the model for rows that are missing or that failed.
+
+## Model providers
+
+`--model` (or `LICITA_MODEL`) is `<provider>:<model>`. Endpoints and keys come from the environment.
+
+| Provider | Example spec | Environment |
+| --- | --- | --- |
+| `anthropic` | `anthropic:claude-opus-5-5` | `ANTHROPIC_API_KEY`, via the Anthropic SDK |
+| `ollama` | `ollama:qwen2.5:3b` | `OLLAMA_BASE_URL`, default `http://localhost:11434/v1` |
+| `openai` | `openai:<model>` | `OPENAI_API_KEY`, and `OPENAI_BASE_URL` for any other OpenAI-compatible server |
+
+OpenAI-compatible providers get the `TenderProfile` JSON schema twice: as `response_format`, which local servers enforce as a decoding grammar, and as text in the system prompt, because a grammar alone never shows the model the 58 rubro names. Each reply is validated with Pydantic at the boundary. The module docstring of `extract.py` maps each provider's stop reasons to the four outcomes. Local servers never refuse, so their refusal rate is 0 by construction.
 
 ## Data source
 

@@ -5,10 +5,11 @@ description = "Typed contracts and an LLM extraction eval over Chile's public pr
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2.7", "anthropic>=2.16"]
+dependencies = ["pydantic>=2.7"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+anthropic = ["anthropic>=2.16"]
+dev = ["pytest>=8", "anthropic>=2.16"]
 
 [project.scripts]
 licita = "licita_bench.cli:main"

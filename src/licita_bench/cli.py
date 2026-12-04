@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import random
 import sys
 from pathlib import Path
@@ -45,8 +46,8 @@ def cmd_build(args: argparse.Namespace) -> None:
 def cmd_extract(args: argparse.Namespace) -> None:
     items = _items(Path(args.inputs))
     items = items[: args.limit] if args.limit else items
-    out = BENCH / "predictions" / f"{args.model}.jsonl"
-    print(f"{extract.run(items, args.model, out)} API calls -> {out}")
+    out = BENCH / "predictions" / extract.filename(args.model)
+    print(f"{extract.run(items, extract.backend(args.model), out)} model calls -> {out}")
 
 
 def cmd_eval(args: argparse.Namespace) -> None:
@@ -66,9 +67,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--seed", type=int, default=20251203)
     p.set_defaults(func=cmd_build)
 
-    p = sub.add_parser("extract", help="run a Claude model over bench inputs (needs API credentials)")
+    p = sub.add_parser("extract", help="run a model over bench inputs")
     p.add_argument("inputs")
-    p.add_argument("--model", default="claude-opus-5-5")
+    p.add_argument(
+        "--model",
+        default=os.environ.get("LICITA_MODEL", "anthropic:claude-opus-5-5"),
+        help="<provider>:<model>, e.g. anthropic:claude-opus-5-5 or ollama:qwen2.5:3b (env LICITA_MODEL)",
+    )
     p.add_argument("--limit", type=int, default=0)
     p.set_defaults(func=cmd_extract)
 
