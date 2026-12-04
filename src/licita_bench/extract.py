@@ -56,11 +56,11 @@ SYSTEM_WITH_SCHEMA = f"{SYSTEM}\n\nReply with one JSON object matching this JSON
 # provider -> (default base URL, output-token cap as that server spells it).
 # OpenAI's reasoning models reject max_tokens; Ollama ignores max_completion_tokens.
 # A small model can repeat rubros without end, so the local cap stays near the
-# longest valid profile (all 58 rubros, about 700 tokens): on CPU it bounds a
+# longest valid profile (all 58 rubros, about 1240 tokens): on CPU it bounds a
 # runaway to minutes instead of tens of minutes, and it ends as `invalid`.
 OPENAI_COMPATIBLE = {
     "openai": ("https://api.openai.com/v1", {"max_completion_tokens": MAX_TOKENS}),
-    "ollama": ("http://localhost:11434/v1", {"max_tokens": 1024}),
+    "ollama": ("http://localhost:11434/v1", {"max_tokens": 2048}),
 }
 
 

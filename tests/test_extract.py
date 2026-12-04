@@ -86,7 +86,7 @@ def test_ollama_request_carries_model_schema_and_rubro_names(server):
     [req] = server.requests
     assert req.path == "/v1/chat/completions"
     assert req.body["model"] == "qwen2.5:3b"
-    assert 700 < req.body["max_tokens"] <= 2000  # room for all 58 rubros, but a runaway stays short on CPU
+    assert 1240 < req.body["max_tokens"] <= 4096  # room for all 58 rubros, but a runaway stays short on CPU
     assert "Authorization" not in req.headers
     schema = req.body["response_format"]["json_schema"]["schema"]
     assert schema["properties"]["rubros"]["items"]["enum"] == list(RUBROS)
