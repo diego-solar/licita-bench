@@ -53,11 +53,14 @@ MAX_TOKENS = 16000
 SCHEMA = {**TenderProfile.model_json_schema(), "additionalProperties": False}
 SYSTEM_WITH_SCHEMA = f"{SYSTEM}\n\nReply with one JSON object matching this JSON schema:\n{json.dumps(SCHEMA, ensure_ascii=False)}"
 
-# provider -> (default base URL, request field that caps output tokens).
+# provider -> (default base URL, output-token cap as that server spells it).
 # OpenAI's reasoning models reject max_tokens; Ollama ignores max_completion_tokens.
+# A small model can repeat rubros without end, so the local cap stays near the
+# longest valid profile (all 58 rubros, about 700 tokens): on CPU it bounds a
+# runaway to minutes instead of tens of minutes, and it ends as `invalid`.
 OPENAI_COMPATIBLE = {
-    "openai": ("https://api.openai.com/v1", "max_completion_tokens"),
-    "ollama": ("http://localhost:11434/v1", "max_tokens"),
+    "openai": ("https://api.openai.com/v1", {"max_completion_tokens": MAX_TOKENS}),
+    "ollama": ("http://localhost:11434/v1", {"max_tokens": 1024}),
 }
 
 
@@ -102,11 +105,11 @@ def predict_anthropic(client: "anthropic.Anthropic", model: str, item: BenchItem
     return Prediction(code=item.code, model=model, outcome="ok", profile=response.parsed_output, **usage)
 
 
-def predict_chat(base_url: str, api_key: str | None, limit_field: str, model: str, item: BenchItem) -> Prediction:
+def predict_chat(base_url: str, api_key: str | None, token_cap: dict[str, int], model: str, item: BenchItem) -> Prediction:
     """One OpenAI-compatible chat completion, constrained to TenderProfile's JSON schema."""
     body = {
         "model": model,
-        limit_field: MAX_TOKENS,
+        **token_cap,
         "messages": [{"role": "system", "content": SYSTEM_WITH_SCHEMA}, {"role": "user", "content": _prompt(item)}],
         "response_format": {"type": "json_schema", "json_schema": {"name": "TenderProfile", "strict": True, "schema": SCHEMA}},
     }
@@ -140,10 +143,10 @@ def backend(spec: str) -> Predict:
         client = anthropic.Anthropic()
         return lambda item: predict_anthropic(client, model, item)
     if provider in OPENAI_COMPATIBLE and model:
-        default_url, limit_field = OPENAI_COMPATIBLE[provider]
+        default_url, token_cap = OPENAI_COMPATIBLE[provider]
         base_url = os.environ.get(f"{provider.upper()}_BASE_URL", default_url)
         api_key = os.environ.get(f"{provider.upper()}_API_KEY")
-        return lambda item: predict_chat(base_url, api_key, limit_field, model, item)
+        return lambda item: predict_chat(base_url, api_key, token_cap, model, item)
     providers = ", ".join(["anthropic", *OPENAI_COMPATIBLE])
     raise ValueError(f"model spec must be <provider>:<model> with provider one of {providers}; got {spec!r}")
 
