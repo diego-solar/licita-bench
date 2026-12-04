@@ -87,6 +87,7 @@ def test_ollama_request_carries_model_schema_and_rubro_names(server):
     assert req.path == "/v1/chat/completions"
     assert req.body["model"] == "qwen2.5:3b"
     assert 1240 < req.body["max_tokens"] <= 4096  # room for all 58 rubros, but a runaway stays short on CPU
+    assert req.body["temperature"] == 0  # a cached row must be reproducible
     assert "Authorization" not in req.headers
     schema = req.body["response_format"]["json_schema"]["schema"]
     assert schema["properties"]["rubros"]["items"]["enum"] == list(RUBROS)
@@ -101,6 +102,7 @@ def test_openai_sends_key_and_completion_token_cap(server):
     [req] = server.requests
     assert req.headers["Authorization"] == "Bearer sk-test"
     assert "max_completion_tokens" in req.body and "max_tokens" not in req.body
+    assert "temperature" not in req.body  # some OpenAI reasoning models reject it
 
 
 OUT_OF_ENUM = json.dumps({"is_works": False, "rubros": ["NOT A RUBRO"], "region": None, "duration_months": None})
