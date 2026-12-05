@@ -33,6 +33,7 @@ licita eval bench/inputs-2025-3.jsonl          # scores every file in bench/pred
 | --- | --- | --- |
 | `anthropic` | `anthropic:claude-opus-5-5` | `ANTHROPIC_API_KEY`, via the Anthropic SDK |
 | `ollama` | `ollama:qwen2.5:3b` | `OLLAMA_BASE_URL`, default `http://localhost:11434/v1` |
+| `llamacpp` | `llamacpp:qwen2.5-3b` | `LLAMACPP_BASE_URL`, default `http://localhost:8080/v1`; `LLAMACPP_API_KEY` if llama-server runs with `--api-key`. llama-server serves one model whatever the request names, so start it with `--alias` equal to the spec's model |
 | `openai` | `openai:<model>` | `OPENAI_API_KEY`, and `OPENAI_BASE_URL` for any other OpenAI-compatible server |
 
 OpenAI-compatible providers get the `TenderProfile` JSON schema twice: as `response_format`, which local servers enforce as a decoding grammar, and as text in the system prompt, because a grammar alone never shows the model the 58 rubro names. Each reply is validated with Pydantic at the boundary. The module docstring of `extract.py` maps each provider's stop reasons to the four outcomes. Local servers never refuse, so their refusal rate is 0 by construction.

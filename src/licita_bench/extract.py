@@ -14,14 +14,14 @@ every failure is recorded as its own outcome instead.
 
 How each provider's response maps to an outcome:
 
-| outcome   | anthropic                          | OpenAI-compatible (OpenAI, Ollama, vLLM)                  |
+| outcome   | anthropic                          | OpenAI-compatible (OpenAI, Ollama, llama.cpp, vLLM)       |
 | --------- | ---------------------------------- | --------------------------------------------------------- |
 | ok        | end_turn and a parsed profile      | finish_reason=stop and content validates as TenderProfile |
 | refusal   | stop_reason=refusal                | message.refusal set, or finish_reason=content_filter      |
 | invalid   | truncated, unparsed or invalid     | any other finish_reason (length), or content fails Pydantic |
 | api_error | HTTP error status                  | HTTP error status                                         |
 
-Local servers (Ollama, vLLM) never refuse, so their refusal rate is 0 by
+Local servers (Ollama, llama.cpp, vLLM) never refuse, so their refusal rate is 0 by
 construction. They enforce the schema as a decoding grammar without showing it
 to the model, so the OpenAI-compatible prompt carries the schema as text: the
 model must read the 58 rubro names before it can pick one. Connection errors
@@ -53,14 +53,18 @@ MAX_TOKENS = 16000
 SCHEMA = {**TenderProfile.model_json_schema(), "additionalProperties": False}
 SYSTEM_WITH_SCHEMA = f"{SYSTEM}\n\nReply with one JSON object matching this JSON schema:\n{json.dumps(SCHEMA, ensure_ascii=False)}"
 
-# provider -> (default base URL, output-token cap as that server spells it).
+# provider -> (default base URL, request options as that server spells them).
 # OpenAI's reasoning models reject max_tokens; Ollama ignores max_completion_tokens.
 # A small model can repeat rubros without end, so the local cap stays near the
 # longest valid profile (all 58 rubros, about 1240 tokens): on CPU it bounds a
 # runaway to minutes instead of tens of minutes, and it ends as `invalid`.
+# Local rows pin temperature 0: a server's default samples, so a rerun of a cached
+# row could disagree with itself.
+LOCAL = {"max_tokens": 2048, "temperature": 0}
 OPENAI_COMPATIBLE = {
     "openai": ("https://api.openai.com/v1", {"max_completion_tokens": MAX_TOKENS}),
-    "ollama": ("http://localhost:11434/v1", {"max_tokens": 2048}),
+    "ollama": ("http://localhost:11434/v1", LOCAL),
+    "llamacpp": ("http://localhost:8080/v1", LOCAL),
 }
 
 
@@ -105,11 +109,11 @@ def predict_anthropic(client: "anthropic.Anthropic", model: str, item: BenchItem
     return Prediction(code=item.code, model=model, outcome="ok", profile=response.parsed_output, **usage)
 
 
-def predict_chat(base_url: str, api_key: str | None, token_cap: dict[str, int], model: str, item: BenchItem) -> Prediction:
+def predict_chat(base_url: str, api_key: str | None, options: dict[str, int], model: str, item: BenchItem) -> Prediction:
     """One OpenAI-compatible chat completion, constrained to TenderProfile's JSON schema."""
     body = {
         "model": model,
-        **token_cap,
+        **options,
         "messages": [{"role": "system", "content": SYSTEM_WITH_SCHEMA}, {"role": "user", "content": _prompt(item)}],
         "response_format": {"type": "json_schema", "json_schema": {"name": "TenderProfile", "strict": True, "schema": SCHEMA}},
     }
@@ -143,10 +147,10 @@ def backend(spec: str) -> Predict:
         client = anthropic.Anthropic()
         return lambda item: predict_anthropic(client, model, item)
     if provider in OPENAI_COMPATIBLE and model:
-        default_url, token_cap = OPENAI_COMPATIBLE[provider]
+        default_url, options = OPENAI_COMPATIBLE[provider]
         base_url = os.environ.get(f"{provider.upper()}_BASE_URL", default_url)
         api_key = os.environ.get(f"{provider.upper()}_API_KEY")
-        return lambda item: predict_chat(base_url, api_key, token_cap, model, item)
+        return lambda item: predict_chat(base_url, api_key, options, model, item)
     providers = ", ".join(["anthropic", *OPENAI_COMPATIBLE])
     raise ValueError(f"model spec must be <provider>:<model> with provider one of {providers}; got {spec!r}")
 
