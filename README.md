@@ -69,6 +69,21 @@ The model sees `<name>` and `<description>` and returns a Pydantic `TenderProfil
 
 Field metrics are computed over rows with a valid prediction. Refusals, schema failures, API errors and missing rows are reported as separate outcome rates. Every rate carries a 95% Wilson interval. No refusal fallback is configured, because a fallback would silently swap the model under test.
 
+## Supervised baseline
+
+Silver labels are free, so a plain classifier can learn them from other months. `licita baseline` is that classifier. It gives the bench a floor: an LLM that can't beat it on a field adds nothing there.
+
+```bash
+pip install -e ".[baseline]"                   # scikit-learn, kept out of the core deps
+licita baseline bench/inputs-2025-3.jsonl      # downloads 2024-10..2025-2 (~95 MB), trains, writes bench/predictions/baseline-tfidf-lr.jsonl
+```
+
+It reads only the name and description, which is the text the LLM gets. It uses TF-IDF over word 1–2-grams and character 3–5-grams, then logistic regression: one-vs-rest for `rubros` and `region`, binary for `is_works`. `duration_months` comes from a regex that reads the first `N meses`, `N días` or `N años` in the text, and abstains when there's none. It trains on awarded tenders from 2024-10 to 2025-1, then tunes the rubro threshold for micro-F1 on 2025-2, which it holds out. Then it refits on all five months, about 42k tenders. A full run takes about 12 minutes on a laptop CPU, almost all of it fitting; predicting 300 rows takes half a second. The bench is never used for tuning, and bench codes are dropped from training. `bench/baseline-2025-3.manifest.json` records the training size, the threshold, timings, and each bench row's cosine similarity to its nearest training tender. Repeat tenders across months make that similarity high.
+
+Its agreement with silver overstates its accuracy, because it learns silver's coding habits, errors included. When a buyer files pest control (`1002588-19-LP25`) under "SERVICIOS DE CONSTRUCCIÓN Y MANTENIMIENTO", the classifier learns to do the same, and silver then counts that as a hit. An LLM that reads the text correctly is marked wrong on that row. Where the baseline beats an LLM, part of the gap can be this inherited noise, not better reading. The hand audit is what separates the two.
+
+The baseline never abstains on `region`. It learns which buyer names go with which region, and silver is the buyer's region. The LLM prompt asks for null when the text doesn't name a region, so compare `region.accuracy` together with `region.abstained`.
+
 ## Known limits of the silver labels
 
 - `region` is the buying unit's region. A ministry in Santiago can tender work in Aysén.
