@@ -34,6 +34,7 @@ licita eval bench/inputs-2025-3.jsonl          # scores every file in bench/pred
 | Provider | Example spec | Environment |
 | --- | --- | --- |
 | `anthropic` | `anthropic:claude-opus-5-5` | `ANTHROPIC_API_KEY`, via the Anthropic SDK |
+| `gemini` | `gemini:gemini-3.5-flash-lite` | `GEMINI_API_KEY`, via Gemini's OpenAI-compatible endpoint. On the free tier, Google may use the prompts to improve its products |
 | `ollama` | `ollama:qwen2.5:3b` | `OLLAMA_BASE_URL`, default `http://localhost:11434/v1` |
 | `llamacpp` | `llamacpp:qwen2.5-3b` | `LLAMACPP_BASE_URL`, default `http://localhost:8080/v1`; `LLAMACPP_API_KEY` if llama-server runs with `--api-key`. llama-server serves one model whatever the request names, so start it with `--alias` equal to the spec's model |
 | `openai` | `openai:<model>` | `OPENAI_API_KEY`, and `OPENAI_BASE_URL` for any other OpenAI-compatible server |

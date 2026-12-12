@@ -66,6 +66,7 @@ SYSTEM_WITH_SCHEMA = f"{SYSTEM}\n\nReply with one JSON object matching this JSON
 LOCAL = {"max_tokens": 2048, "temperature": 0}
 OPENAI_COMPATIBLE = {
     "openai": ("https://api.openai.com/v1", {"max_completion_tokens": MAX_TOKENS}),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", {"max_tokens": MAX_TOKENS}),
     "ollama": ("http://localhost:11434/v1", LOCAL),
     "llamacpp": ("http://localhost:8080/v1", LOCAL),
 }
@@ -137,7 +138,10 @@ def predict_chat(base_url: str, api_key: str | None, options: dict[str, int], mo
     except urllib.error.HTTPError as e:
         return Prediction(code=item.code, model=model, outcome="api_error", error=f"{e.code}: {e.read().decode(errors='replace')}"[:500])
     usage = response.get("usage") or {}
-    tokens = {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)}
+    prompt_tokens = usage.get("prompt_tokens", 0)
+    # Gemini bills thinking tokens as output but reports them only in total_tokens.
+    output_tokens = max(usage.get("completion_tokens", 0), usage.get("total_tokens", 0) - prompt_tokens)
+    tokens = {"input_tokens": prompt_tokens, "output_tokens": output_tokens}
     choice = response["choices"][0]
     if choice["message"].get("refusal") or choice["finish_reason"] == "content_filter":
         return Prediction(code=item.code, model=model, outcome="refusal", error=choice["message"].get("refusal"), **tokens)

@@ -72,6 +72,17 @@ def test_openai_sends_key_and_completion_token_cap(server):
     assert "temperature" not in req.body  # some OpenAI reasoning models reject it
 
 
+def test_gemini_thinking_tokens_count_as_output(server, monkeypatch):
+    monkeypatch.setenv("GEMINI_BASE_URL", os.environ["OPENAI_BASE_URL"])
+    monkeypatch.setenv("GEMINI_API_KEY", "gk-test")
+    reply = completion(PROFILE.model_dump_json())
+    reply["usage"]["total_tokens"] = 1240  # 900 prompt + 40 answer + 300 thinking
+    server.reply = (200, reply)
+    pred = backend("gemini:gemini-flash")(ITEM)
+    assert (pred.outcome, pred.input_tokens, pred.output_tokens) == ("ok", 900, 340)
+    assert server.requests[0].headers["Authorization"] == "Bearer gk-test"
+
+
 def test_llamacpp_sends_local_options_and_optional_key(server, monkeypatch):
     monkeypatch.setenv("LLAMACPP_API_KEY", "lk-test")  # llama-server --api-key
     server.reply = (200, completion(PROFILE.model_dump_json()))
@@ -105,7 +116,7 @@ def test_chat_outcomes(server, reply, outcome):
     assert pred.outcome == outcome and pred.profile is None
 
 
-@pytest.mark.parametrize("spec", ["qwen2.5:3b", "ollama:", "anthropic", "gemini:gemini-pro"])
+@pytest.mark.parametrize("spec", ["qwen2.5:3b", "ollama:", "anthropic", "gemini:", "mistral:large"])
 def test_bad_spec_is_rejected(spec):
     with pytest.raises(ValueError):
         backend(spec)
