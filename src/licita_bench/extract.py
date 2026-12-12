@@ -10,7 +10,9 @@ neither the package nor a key.
 Outcomes are cached per (model, request, code), so a rerun only calls the model for
 missing rows, and `licita eval` works from committed predictions with no API key.
 A hash of the request is part of the predictions file name, so a changed prompt,
-schema or option starts a new file instead of mixing with older answers.
+schema or option starts a new file instead of mixing with older answers. With
+neighbours, the hash also covers the retrieval settings, the template and the
+neighbours themselves.
 No fallback is configured: a fallback would silently swap the model under test, so
 every failure is recorded as its own outcome instead.
 
@@ -60,6 +62,23 @@ region or a contract duration, return null for it rather than guessing."""
 MAX_TOKENS = 16000
 SCHEMA = {**TenderProfile.model_json_schema(), "additionalProperties": False}
 SYSTEM_WITH_SCHEMA = f"{SYSTEM}\n\nReply with one JSON object matching this JSON schema:\n{json.dumps(SCHEMA, ensure_ascii=False)}"
+
+# The retrieval arm changes the user message only, and that message ends with the plain arm's prompt.
+PAST_TENDER = """<past_tender>
+<name>{name}</name>
+<description>{description}</description>
+<rubros>{rubros}</rubros>
+</past_tender>"""
+WITH_NEIGHBOURS = """These past tenders have the wording most similar to the tender you must classify, most similar first.
+Each one shows the rubros the portal recorded for it. They are examples, not answers:
+the portal's rubros can be wrong, and similar wording can describe a different purchase.
+
+{past_tenders}
+
+Now classify the tender below. Judge it by its own name and description, and take
+is_works, region and duration_months from its own text only.
+
+{tender}"""
 
 # provider -> (default base URL, request options as that server spells them).
 # OpenAI's reasoning models reject max_tokens; Ollama ignores max_completion_tokens.
@@ -132,8 +151,20 @@ class Retrieved(BaseModel):
 Predict = Callable[[BenchItem], Prediction]
 
 
-def _prompt(item: BenchItem) -> str:
-    return f"<name>{item.name}</name>\n<description>{item.description}</description>"
+def load_neighbours(path: Path) -> dict[str, list[Neighbour]]:
+    rows = (Retrieved.model_validate_json(line) for line in path.read_text("utf-8").splitlines() if line)
+    return {r.code: r.neighbours for r in rows}
+
+
+def _prompt(item: BenchItem, neighbours: list[Neighbour] | None = None) -> str:
+    tender = f"<name>{item.name}</name>\n<description>{item.description}</description>"
+    if neighbours is None:
+        return tender
+    past = [
+        PAST_TENDER.format(name=n.name, description=n.description, rubros=json.dumps(n.rubros, ensure_ascii=False))
+        for n in neighbours[: RETRIEVAL.k]
+    ]
+    return WITH_NEIGHBOURS.format(past_tenders="\n".join(past), tender=tender)
 
 
 def _anthropic_request(model: str, prompt: str) -> dict[str, Any]:
@@ -149,18 +180,27 @@ def _chat_request(options: dict[str, int], model: str, prompt: str) -> dict[str,
     }
 
 
-def request_hash(spec: str) -> str:
-    """Identifies everything a spec sends except the tender: prompt, schema, options and model."""
+def request_hash(spec: str, neighbours: dict[str, list[Neighbour]] | None = None) -> str:
+    """Identifies everything a spec sends except the tender: prompt, schema, options, model and any neighbours.
+
+    It reads the parsed neighbours, not the file's bytes, because git rewrites line endings on Windows.
+    """
     provider, _, model = spec.partition(":")
     request = _anthropic_request(model, "") if provider == "anthropic" else _chat_request(OPENAI_COMPATIBLE[provider][1], model, "")
-    return hashlib.sha256(json.dumps([request, SCHEMA], sort_keys=True).encode()).hexdigest()[:8]
+    identity: list[Any] = [request, SCHEMA]
+    if neighbours is not None:
+        rows = {code: [n.model_dump() for n in found] for code, found in neighbours.items()}
+        identity += [RETRIEVAL.model_dump(), PAST_TENDER, WITH_NEIGHBOURS, rows]
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:8]
 
 
-def predict_anthropic(client: "anthropic.Anthropic", model: str, item: BenchItem) -> Prediction:
+def predict_anthropic(
+    client: "anthropic.Anthropic", model: str, item: BenchItem, neighbours: list[Neighbour] | None = None
+) -> Prediction:
     import anthropic
 
     try:
-        response = client.messages.parse(**_anthropic_request(model, _prompt(item)), output_format=TenderProfile)
+        response = client.messages.parse(**_anthropic_request(model, _prompt(item, neighbours)), output_format=TenderProfile)
     except ValidationError as e:
         return Prediction(code=item.code, model=model, outcome="invalid", error=str(e)[:500])
     except anthropic.APIStatusError as e:
@@ -194,9 +234,11 @@ def _post(request: urllib.request.Request) -> dict[str, Any]:
     raise AssertionError("unreachable")
 
 
-def predict_chat(base_url: str, api_key: str | None, options: dict[str, int], model: str, item: BenchItem) -> Prediction:
+def predict_chat(
+    base_url: str, api_key: str | None, options: dict[str, int], model: str, item: BenchItem, neighbours: list[Neighbour] | None = None
+) -> Prediction:
     """One OpenAI-compatible chat completion, constrained to TenderProfile's JSON schema."""
-    body = _chat_request(options, model, _prompt(item))
+    body = _chat_request(options, model, _prompt(item, neighbours))
     headers = {"Content-Type": "application/json"} | ({"Authorization": f"Bearer {api_key}"} if api_key else {})
     request = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", json.dumps(body).encode(), headers)
     try:
@@ -220,19 +262,23 @@ def predict_chat(base_url: str, api_key: str | None, options: dict[str, int], mo
     return Prediction(code=item.code, model=model, outcome="ok", profile=profile, **tokens)
 
 
-def backend(spec: str) -> Predict:
+def backend(spec: str, neighbours: dict[str, list[Neighbour]] | None = None) -> Predict:
     """Resolve `<provider>:<model>` to a predict function. Splits on the first colon only."""
+
+    def past(item: BenchItem) -> list[Neighbour] | None:
+        return None if neighbours is None else neighbours[item.code]
+
     provider, _, model = spec.partition(":")
     if provider == "anthropic" and model:
         import anthropic
 
         client = anthropic.Anthropic()
-        return lambda item: predict_anthropic(client, model, item)
+        return lambda item: predict_anthropic(client, model, item, past(item))
     if provider in OPENAI_COMPATIBLE and model:
         default_url, options = OPENAI_COMPATIBLE[provider]
         base_url = os.environ.get(f"{provider.upper()}_BASE_URL", default_url)
         api_key = os.environ.get(f"{provider.upper()}_API_KEY")
-        return lambda item: predict_chat(base_url, api_key, options, model, item)
+        return lambda item: predict_chat(base_url, api_key, options, model, item, past(item))
     providers = ", ".join(["anthropic", *OPENAI_COMPATIBLE])
     raise ValueError(f"model spec must be <provider>:<model> with provider one of {providers}; got {spec!r}")
 

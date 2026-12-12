@@ -50,8 +50,12 @@ def cmd_extract(args: argparse.Namespace) -> None:
     # Hash order makes any prefix a random sample, whether --limit or a spent quota cuts it.
     items = sorted(_items(Path(args.inputs)), key=lambda i: hashlib.sha256(i.code.encode()).digest())
     items = items[: args.limit] if args.limit else items
-    predict = extract.backend(args.model)
-    out = BENCH / "predictions" / extract.filename(args.model, extract.request_hash(args.model))
+    past = extract.load_neighbours(Path(args.neighbours)) if args.neighbours else None
+    if past is not None and (missing := [i.code for i in items if i.code not in past]):
+        sys.exit(f"{args.neighbours} has no row for {len(missing)} tenders, such as {missing[0]}")
+    predict = extract.backend(args.model, past)
+    request = extract.request_hash(args.model, past)
+    out = BENCH / "predictions" / extract.filename(args.model, f"neighbours.{request}" if past is not None else request)
     try:
         print(f"{extract.run(items, predict, out)} model calls -> {out}")
     except extract.QuotaExhausted as e:
@@ -175,6 +179,7 @@ def main(argv: list[str] | None = None) -> None:
         help="<provider>:<model>, e.g. anthropic:claude-opus-5-5 or ollama:qwen2.5:3b (env LICITA_MODEL)",
     )
     p.add_argument("--limit", type=int, default=0, help="run a fixed random sample of this many rows; a larger limit extends a smaller one")
+    p.add_argument("--neighbours", help="show the model each tender's similar past tenders from this file, written by `licita neighbours`")
     p.set_defaults(func=cmd_extract)
 
     p = sub.add_parser("eval", help="score every cached prediction file against silver labels")

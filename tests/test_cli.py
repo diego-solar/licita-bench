@@ -1,10 +1,14 @@
 import json
+import os
+import shutil
+from pathlib import Path
 
 import pytest
 
 from licita_bench import cli, extract
 from licita_bench.profile import BenchItem, TenderProfile
 
+REPO = Path(__file__).parents[1]
 PROFILE = TenderProfile(is_works=False, rubros=["PRODUCTOS DE PAPEL"], region="Maule", duration_months=None)
 
 
@@ -97,3 +101,79 @@ def test_spent_daily_quota_stops_the_run_and_a_rerun_resumes(bench, server):
     resumed = asked(server)
     assert resumed[0] == second and first not in resumed
     assert outcomes(bench) == ["ok", "ok", "ok"]
+
+
+PAST = extract.Neighbour(code="9-9-LE24", similarity=0.8, name="past {name}", description="past text", rubros=["COMBUSTIBLES, LUBRICANTES Y ANTICORROSIVOS"])
+OTHER = PAST.model_copy(update={"code": "8-8-LE24", "name": "another past tender"})
+
+
+@pytest.fixture
+def past(bench):
+    """The same two neighbours for every bench tender, in a file as `licita neighbours` writes it."""
+    path = bench / "neighbours.jsonl"
+    items = cli._items(bench / "inputs.jsonl")
+    extract.dump([extract.Retrieved(code=i.code, neighbours=[PAST, OTHER]) for i in items], path)
+    return path
+
+
+def run_with_neighbours(server):
+    """The bodies sent for two tenders."""
+    run_extract("--limit", "2", "--neighbours", "neighbours.jsonl")
+    bodies = [r.body for r in server.requests]
+    server.requests.clear()
+    return bodies
+
+
+def test_neighbours_reach_the_prompt_with_their_rubros(past, server):
+    for body in run_with_neighbours(server):
+        user = body["messages"][1]["content"]
+        assert PAST.name in user and PAST.description in user and PAST.rubros[0] in user
+        assert user.index(PAST.name) < user.index(OTHER.name)
+        assert user.endswith("<description>d</description>")  # the tender to classify comes last
+
+
+def test_silver_values_never_change_what_is_sent(bench, past, server):
+    sent = run_with_neighbours(server)
+    other = TenderProfile(is_works=True, rubros=["ALIMENTOS, BEBIDAS Y TABACO"], region="Tarapacá", duration_months=17.25)
+    extract.dump([i.model_copy(update={"silver": other}) for i in cli._items(bench / "inputs.jsonl")], bench / "inputs.jsonl")
+    shutil.rmtree(bench / "bench")
+    assert len(sent) == 2 and run_with_neighbours(server) == sent
+
+
+def test_changed_retrieval_starts_a_new_file(bench, past, server, monkeypatch):
+    run_extract("--limit", "2")  # the plain arm keeps its own file
+    assert len(asked(server)) == 2
+    assert len(run_with_neighbours(server)) == 2
+    assert run_with_neighbours(server) == []
+
+    text = past.read_text("utf-8")
+    for newline in ("\n", "\r\n"):  # git may check the file out with either
+        past.write_bytes(text.replace("\n", newline).encode())
+        assert run_with_neighbours(server) == []
+
+    past.write_text(text.replace("past text", "new text"), "utf-8")
+    assert len(run_with_neighbours(server)) == 2
+    monkeypatch.setattr(extract, "WITH_NEIGHBOURS", "a new template {past_tenders} {tender}")
+    assert len(run_with_neighbours(server)) == 2
+    monkeypatch.setattr(extract, "RETRIEVAL", extract.RetrievalSettings(k=1))
+    bodies = run_with_neighbours(server)
+    assert len(bodies) == 2 and not any(OTHER.name in b["messages"][1]["content"] for b in bodies)
+    assert len(list((bench / "bench/predictions").iterdir())) == 5
+
+
+def test_a_tender_without_neighbours_stops_the_run(past, server):
+    past.write_text(past.read_text("utf-8").split("\n", 1)[1], "utf-8")
+    with pytest.raises(SystemExit) as stop:
+        run_extract("--neighbours", "neighbours.jsonl")
+    assert stop.value.code and server.requests == []
+
+
+def test_published_run_resolves_from_its_cache(tmp_path, monkeypatch, server):
+    published = REPO / "bench/predictions/gemini-gemini-3.5-flash-lite.0a834e50.jsonl"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GEMINI_BASE_URL", os.environ["OPENAI_BASE_URL"])  # a miss must never reach the real API
+    (tmp_path / "bench/predictions").mkdir(parents=True)
+    shutil.copy(published, tmp_path / "bench/predictions")
+    cli.main(["extract", str(REPO / "bench/inputs-2025-3.jsonl"), "--model", "gemini:gemini-3.5-flash-lite"])
+    assert server.requests == []
+    assert [p.name for p in (tmp_path / "bench/predictions").iterdir()] == [published.name]
