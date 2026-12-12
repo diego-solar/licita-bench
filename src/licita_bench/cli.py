@@ -1,6 +1,7 @@
 """licita: fetch -> build -> extract -> eval."""
 
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -45,10 +46,16 @@ def cmd_build(args: argparse.Namespace) -> None:
 
 
 def cmd_extract(args: argparse.Namespace) -> None:
-    items = _items(Path(args.inputs))
+    # The file is sorted by code, which starts with the buyer's id, so its first rows are not a random sample.
+    # Hash order makes any prefix a random sample, whether --limit or a spent quota cuts it.
+    items = sorted(_items(Path(args.inputs)), key=lambda i: hashlib.sha256(i.code.encode()).digest())
     items = items[: args.limit] if args.limit else items
-    out = BENCH / "predictions" / extract.filename(args.model)
-    print(f"{extract.run(items, extract.backend(args.model), out)} model calls -> {out}")
+    predict = extract.backend(args.model)
+    out = BENCH / "predictions" / extract.filename(args.model, extract.request_hash(args.model))
+    try:
+        print(f"{extract.run(items, predict, out)} model calls -> {out}")
+    except extract.QuotaExhausted as e:
+        sys.exit(f"daily quota spent; finished rows are in {out}, and a rerun after the reset resumes\n{e}")
 
 
 def cmd_eval(args: argparse.Namespace) -> None:
@@ -128,7 +135,7 @@ def main(argv: list[str] | None = None) -> None:
         default=os.environ.get("LICITA_MODEL", "anthropic:claude-opus-5-5"),
         help="<provider>:<model>, e.g. anthropic:claude-opus-5-5 or ollama:qwen2.5:3b (env LICITA_MODEL)",
     )
-    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--limit", type=int, default=0, help="run a fixed random sample of this many rows; a larger limit extends a smaller one")
     p.set_defaults(func=cmd_extract)
 
     p = sub.add_parser("eval", help="score every cached prediction file against silver labels")

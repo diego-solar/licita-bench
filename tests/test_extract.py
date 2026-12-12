@@ -2,8 +2,6 @@ import json
 import os
 import subprocess
 import sys
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -42,38 +40,6 @@ def test_refusal_is_its_own_outcome():
     assert predict_anthropic(client_returning("refusal", None), "m", ITEM).outcome == "refusal"
 
 
-@pytest.fixture
-def server(monkeypatch):
-    """A loopback OpenAI-compatible endpoint that records requests and returns `stub.reply`."""
-    stub = SimpleNamespace(requests=[], reply=(200, {}))
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            stub.requests.append(SimpleNamespace(path=self.path, headers=dict(self.headers), body=body))
-            status, payload = stub.reply
-            data = json.dumps(payload).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, *_):
-            pass
-
-    httpd = HTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{httpd.server_port}/v1"
-    monkeypatch.setenv("OLLAMA_BASE_URL", url)
-    monkeypatch.setenv("LLAMACPP_BASE_URL", url)
-    monkeypatch.setenv("OPENAI_BASE_URL", url)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    yield stub
-    httpd.shutdown()
-    httpd.server_close()
-
-
 def completion(content, finish_reason="stop", refusal=None):
     message = {"role": "assistant", "content": content, "refusal": refusal}
     return {"choices": [{"message": message, "finish_reason": finish_reason}], "usage": {"prompt_tokens": 900, "completion_tokens": 40}}
@@ -104,6 +70,17 @@ def test_openai_sends_key_and_completion_token_cap(server):
     assert req.headers["Authorization"] == "Bearer sk-test"
     assert "max_completion_tokens" in req.body and "max_tokens" not in req.body
     assert "temperature" not in req.body  # some OpenAI reasoning models reject it
+
+
+def test_gemini_thinking_tokens_count_as_output(server, monkeypatch):
+    monkeypatch.setenv("GEMINI_BASE_URL", os.environ["OPENAI_BASE_URL"])
+    monkeypatch.setenv("GEMINI_API_KEY", "gk-test")
+    reply = completion(PROFILE.model_dump_json())
+    reply["usage"]["total_tokens"] = 1240  # 900 prompt + 40 answer + 300 thinking
+    server.reply = (200, reply)
+    pred = backend("gemini:gemini-flash")(ITEM)
+    assert (pred.outcome, pred.input_tokens, pred.output_tokens) == ("ok", 900, 340)
+    assert server.requests[0].headers["Authorization"] == "Bearer gk-test"
 
 
 def test_llamacpp_sends_local_options_and_optional_key(server, monkeypatch):
@@ -139,7 +116,7 @@ def test_chat_outcomes(server, reply, outcome):
     assert pred.outcome == outcome and pred.profile is None
 
 
-@pytest.mark.parametrize("spec", ["qwen2.5:3b", "ollama:", "anthropic", "gemini:gemini-pro"])
+@pytest.mark.parametrize("spec", ["qwen2.5:3b", "ollama:", "anthropic", "gemini:", "mistral:large"])
 def test_bad_spec_is_rejected(spec):
     with pytest.raises(ValueError):
         backend(spec)

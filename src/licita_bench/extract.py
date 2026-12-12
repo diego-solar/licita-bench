@@ -7,8 +7,10 @@ OpenAI-compatible provider reads `<PROVIDER>_BASE_URL` and `<PROVIDER>_API_KEY`.
 The anthropic package is imported only for an anthropic spec, so a local run needs
 neither the package nor a key.
 
-Outcomes are cached per (model, code), so a rerun only calls the model for missing
-rows, and `licita eval` works from committed predictions with no API key.
+Outcomes are cached per (model, request, code), so a rerun only calls the model for
+missing rows, and `licita eval` works from committed predictions with no API key.
+A hash of the request is part of the predictions file name, so a changed prompt,
+schema or option starts a new file instead of mixing with older answers.
 No fallback is configured: a fallback would silently swap the model under test, so
 every failure is recorded as its own outcome instead.
 
@@ -24,18 +26,23 @@ How each provider's response maps to an outcome:
 Local servers (Ollama, llama.cpp, vLLM) never refuse, so their refusal rate is 0 by
 construction. They enforce the schema as a decoding grammar without showing it
 to the model, so the OpenAI-compatible prompt carries the schema as text: the
-model must read the 58 rubro names before it can pick one. Connection errors
-and timeouts are not outcomes; they stop the run, and a rerun resumes it.
+model must read the 58 rubro names before it can pick one. Connection errors,
+timeouts and a spent daily quota are not outcomes; they stop the run, and a rerun
+resumes it. A 429 or 503 from an OpenAI-compatible provider is retried first, and
+becomes api_error only when the retries run out.
 """
 
+import hashlib
 import json
 import os
 import re
+import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
@@ -63,9 +70,21 @@ SYSTEM_WITH_SCHEMA = f"{SYSTEM}\n\nReply with one JSON object matching this JSON
 LOCAL = {"max_tokens": 2048, "temperature": 0}
 OPENAI_COMPATIBLE = {
     "openai": ("https://api.openai.com/v1", {"max_completion_tokens": MAX_TOKENS}),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", {"max_tokens": MAX_TOKENS}),
     "ollama": ("http://localhost:11434/v1", LOCAL),
     "llamacpp": ("http://localhost:8080/v1", LOCAL),
 }
+
+RETRIES = 6
+MAX_WAIT_SECONDS = 120.0
+
+
+class QuotaExhausted(RuntimeError):
+    """The provider's daily quota is spent, so retrying before the reset can't help."""
+
+
+class HTTPFailure(RuntimeError):
+    """An HTTP error status that retries did not clear."""
 
 
 class Prediction(BaseModel):
@@ -85,17 +104,31 @@ def _prompt(item: BenchItem) -> str:
     return f"<name>{item.name}</name>\n<description>{item.description}</description>"
 
 
+def _anthropic_request(model: str, prompt: str) -> dict[str, Any]:
+    return {"model": model, "max_tokens": MAX_TOKENS, "system": SYSTEM, "messages": [{"role": "user", "content": prompt}]}
+
+
+def _chat_request(options: dict[str, int], model: str, prompt: str) -> dict[str, Any]:
+    return {
+        "model": model,
+        **options,
+        "messages": [{"role": "system", "content": SYSTEM_WITH_SCHEMA}, {"role": "user", "content": prompt}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "TenderProfile", "strict": True, "schema": SCHEMA}},
+    }
+
+
+def request_hash(spec: str) -> str:
+    """Identifies everything a spec sends except the tender: prompt, schema, options and model."""
+    provider, _, model = spec.partition(":")
+    request = _anthropic_request(model, "") if provider == "anthropic" else _chat_request(OPENAI_COMPATIBLE[provider][1], model, "")
+    return hashlib.sha256(json.dumps([request, SCHEMA], sort_keys=True).encode()).hexdigest()[:8]
+
+
 def predict_anthropic(client: "anthropic.Anthropic", model: str, item: BenchItem) -> Prediction:
     import anthropic
 
     try:
-        response = client.messages.parse(
-            model=model,
-            max_tokens=MAX_TOKENS,
-            system=SYSTEM,
-            messages=[{"role": "user", "content": _prompt(item)}],
-            output_format=TenderProfile,
-        )
+        response = client.messages.parse(**_anthropic_request(model, _prompt(item)), output_format=TenderProfile)
     except ValidationError as e:
         return Prediction(code=item.code, model=model, outcome="invalid", error=str(e)[:500])
     except anthropic.APIStatusError as e:
@@ -109,23 +142,40 @@ def predict_anthropic(client: "anthropic.Anthropic", model: str, item: BenchItem
     return Prediction(code=item.code, model=model, outcome="ok", profile=response.parsed_output, **usage)
 
 
+def _post(request: urllib.request.Request) -> dict[str, Any]:
+    """The JSON reply. Waits out 429 and 503 for as long as the server asks, else 5 s doubling."""
+    for attempt in range(RETRIES + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=900) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")
+            if e.code == 429 and "PerDay" in body:  # Gemini names the quota in the error body
+                raise QuotaExhausted(body[:500]) from None
+            if e.code not in (429, 503) or attempt == RETRIES:
+                raise HTTPFailure(f"{e.code}: {body}"[:500]) from None
+            in_body = re.search(r'"retryDelay":\s*"([\d.]+)s"', body)
+            asked = e.headers.get("Retry-After") or (in_body and in_body[1])
+            wait = min(float(asked) if asked else 5.0 * 2**attempt, MAX_WAIT_SECONDS)
+            print(f"HTTP {e.code}, retry {attempt + 1}/{RETRIES} in {wait:.0f} s", file=sys.stderr, flush=True)
+            time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def predict_chat(base_url: str, api_key: str | None, options: dict[str, int], model: str, item: BenchItem) -> Prediction:
     """One OpenAI-compatible chat completion, constrained to TenderProfile's JSON schema."""
-    body = {
-        "model": model,
-        **options,
-        "messages": [{"role": "system", "content": SYSTEM_WITH_SCHEMA}, {"role": "user", "content": _prompt(item)}],
-        "response_format": {"type": "json_schema", "json_schema": {"name": "TenderProfile", "strict": True, "schema": SCHEMA}},
-    }
+    body = _chat_request(options, model, _prompt(item))
     headers = {"Content-Type": "application/json"} | ({"Authorization": f"Bearer {api_key}"} if api_key else {})
     request = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", json.dumps(body).encode(), headers)
     try:
-        with urllib.request.urlopen(request, timeout=900) as r:
-            response = json.load(r)
-    except urllib.error.HTTPError as e:
-        return Prediction(code=item.code, model=model, outcome="api_error", error=f"{e.code}: {e.read().decode(errors='replace')}"[:500])
+        response = _post(request)
+    except HTTPFailure as e:
+        return Prediction(code=item.code, model=model, outcome="api_error", error=str(e))
     usage = response.get("usage") or {}
-    tokens = {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)}
+    prompt_tokens = usage.get("prompt_tokens", 0)
+    # Gemini bills thinking tokens as output but reports them only in total_tokens.
+    output_tokens = max(usage.get("completion_tokens", 0), usage.get("total_tokens", 0) - prompt_tokens)
+    tokens = {"input_tokens": prompt_tokens, "output_tokens": output_tokens}
     choice = response["choices"][0]
     if choice["message"].get("refusal") or choice["finish_reason"] == "content_filter":
         return Prediction(code=item.code, model=model, outcome="refusal", error=choice["message"].get("refusal"), **tokens)
@@ -155,9 +205,9 @@ def backend(spec: str) -> Predict:
     raise ValueError(f"model spec must be <provider>:<model> with provider one of {providers}; got {spec!r}")
 
 
-def filename(spec: str) -> str:
-    """A predictions file name for a spec. Colons and slashes are not portable in file names."""
-    return re.sub(r"[^\w.-]+", "-", spec) + ".jsonl"
+def filename(spec: str, request: str = "") -> str:
+    """A predictions file name for a spec and request hash. Colons and slashes are not portable in file names."""
+    return re.sub(r"[^\w.-]+", "-", spec) + (f".{request}" if request else "") + ".jsonl"
 
 
 def load_predictions(path: Path) -> dict[str, Prediction]:
