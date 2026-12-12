@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
+from licita_bench.contracts import Rubro
 from licita_bench.profile import BenchItem, TenderProfile
 
 if TYPE_CHECKING:
@@ -95,6 +96,37 @@ class Prediction(BaseModel):
     error: str | None = None
     input_tokens: int = 0
     output_tokens: int = 0
+
+
+class RetrievalSettings(BaseModel, frozen=True):
+    """How `licita neighbours` finds and stores past tenders. The other fields are TfidfVectorizer options."""
+
+    k: int = 10
+    description_chars: int = 500  # a longer neighbour description is cut here
+    strip_accents: str = "unicode"
+    ngram_range: tuple[int, int] = (1, 2)
+    min_df: int = 2
+    sublinear_tf: bool = True
+
+
+RETRIEVAL = RetrievalSettings()
+
+
+class Neighbour(BaseModel):
+    """A past tender as the prompt may show it: its text and its silver rubros, and no other silver field."""
+
+    code: str
+    similarity: float
+    name: str
+    description: str
+    rubros: list[Rubro]  # type: ignore[valid-type]
+
+
+class Retrieved(BaseModel):
+    """One line of the neighbours file: a bench code and its neighbours, most similar first."""
+
+    code: str
+    neighbours: list[Neighbour]
 
 
 Predict = Callable[[BenchItem], Prediction]

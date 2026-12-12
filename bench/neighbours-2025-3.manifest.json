@@ -1,0 +1,29 @@
+{
+  "settings": {
+    "k": 10,
+    "description_chars": 500,
+    "strip_accents": "unicode",
+    "ngram_range": [
+      1,
+      2
+    ],
+    "min_df": 2,
+    "sublinear_tf": true
+  },
+  "fit_months": [
+    "2024-10",
+    "2024-11",
+    "2024-12",
+    "2025-1"
+  ],
+  "tune_month": "2025-2",
+  "tune_rows": 6341,
+  "train_rows": 41978,
+  "vote": {
+    "k": 10,
+    "threshold": 0.3,
+    "holdout_rubro_micro_f1": 0.5244
+  },
+  "bench_with_fewer_than_k_neighbours": 0,
+  "bench_near_duplicates_at_0.9": 11
+}

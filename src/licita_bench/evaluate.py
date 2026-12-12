@@ -6,6 +6,7 @@ Every rate carries a 95% Wilson interval.
 """
 
 import math
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from licita_bench.extract import Prediction
@@ -82,3 +83,13 @@ def score(items: list[BenchItem], predictions: dict[str, Prediction]) -> dict[st
 def report(metrics: dict[str, Rate]) -> str:
     width = max(map(len, metrics))
     return "\n".join(f"{name:<{width}}  {rate}" for name, rate in metrics.items())
+
+
+def overlap(silver: Iterable[str], predicted: Iterable[str]) -> tuple[int, int]:
+    """One tender's counts for micro-F1: shared labels, and silver plus predicted labels."""
+    s, p = set(silver), set(predicted)
+    return len(s & p), len(s) + len(p)
+
+
+def micro_f1(counts: Sequence[tuple[int, int]]) -> float:
+    return 2 * sum(shared for shared, _ in counts) / sum(size for _, size in counts)

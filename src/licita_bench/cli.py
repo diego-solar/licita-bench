@@ -9,10 +9,10 @@ import sys
 import time
 from pathlib import Path
 
-from licita_bench import bulk, extract
+from licita_bench import bulk, extract, neighbours
 from licita_bench.contracts import assemble
 from licita_bench.evaluate import report, score
-from licita_bench.profile import BenchItem
+from licita_bench.profile import BenchItem, TenderProfile
 
 RAW = Path("data/raw")
 BENCH = Path("bench")
@@ -118,6 +118,45 @@ def cmd_baseline(args: argparse.Namespace) -> None:
     print(f"{len(predictions)} predictions -> {out}")
 
 
+def cmd_neighbours(args: argparse.Namespace) -> None:
+    from licita_bench import baseline
+
+    bench = _items(Path(args.inputs))
+    fit_rows = baseline.exclude([i for m in args.fit for i in baseline.load_month(m, RAW)], bench)
+    tune_rows = baseline.exclude(baseline.load_month(args.tune, RAW), bench + fit_rows)
+    k, threshold, holdout_f1 = neighbours.tune_vote(tune_rows, neighbours.search(fit_rows, tune_rows))
+
+    train = fit_rows + tune_rows
+    found = neighbours.search(train, bench)
+    name = f"neighbours-{Path(args.inputs).stem.removeprefix('inputs-')}"
+    extract.dump(found, BENCH / f"{name}.jsonl")
+    # The vote predicts rubros only. The other fields are fillers the schema requires.
+    votes = [
+        extract.Prediction(
+            code=r.code,
+            model=neighbours.VOTE_MODEL,
+            outcome="ok",
+            profile=TenderProfile(is_works=False, rubros=neighbours.vote(r.neighbours, k, threshold), region=None, duration_months=None),
+        )
+        for r in found
+    ]
+    out = BENCH / "predictions" / extract.filename(neighbours.VOTE_MODEL)
+    extract.dump(votes, out)
+    manifest = {
+        "settings": extract.RETRIEVAL.model_dump(mode="json"),
+        "fit_months": args.fit,
+        "tune_month": args.tune,
+        "tune_rows": len(tune_rows),
+        "train_rows": len(train),
+        "vote": {"k": k, "threshold": threshold, "holdout_rubro_micro_f1": round(holdout_f1, 4)},
+        "bench_with_fewer_than_k_neighbours": sum(len(r.neighbours) < extract.RETRIEVAL.k for r in found),
+        "bench_near_duplicates_at_0.9": sum(r.neighbours[0].similarity >= 0.9 for r in found if r.neighbours),
+    }
+    (BENCH / f"{name}.manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
+    print(json.dumps(manifest, indent=2))
+    print(f"{len(found)} rows -> {BENCH / name}.jsonl, {len(votes)} predictions -> {out}")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="licita")
     sub = parser.add_subparsers(required=True)
@@ -147,6 +186,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--fit", nargs="+", default=["2024-10", "2024-11", "2024-12", "2025-1"], help="months to train on")
     p.add_argument("--tune", default="2025-2", help="month held out to tune the rubro threshold, then trained on")
     p.set_defaults(func=cmd_baseline)
+
+    p = sub.add_parser("neighbours", help="find each bench tender's most similar earlier tenders and predict rubros from them alone (extra: baseline)")
+    p.add_argument("inputs")
+    p.add_argument("--fit", nargs="+", default=["2024-10", "2024-11", "2024-12", "2025-1"], help="months to search")
+    p.add_argument("--tune", default="2025-2", help="month held out to tune the vote, then searched too")
+    p.set_defaults(func=cmd_neighbours)
 
     args = parser.parse_args(argv)
     args.func(args)
