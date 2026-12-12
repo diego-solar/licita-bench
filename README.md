@@ -11,6 +11,29 @@ Chile publishes every public tender as monthly bulk files. Each tender comes wit
 
 Existing Mercado Público projects are API clients and SDKs. This one is about data contracts and evaluation.
 
+## Results
+
+Agreement with silver on the 300 tenders of 2025-3, with 95% Wilson intervals. `licita eval bench/inputs-2025-3.jsonl` prints every metric from the committed predictions.
+
+| Metric | TF-IDF baseline | `gemini-3.5-flash-lite` |
+| --- | --- | --- |
+| Valid outputs | 300/300 | 300/300 |
+| `rubros` micro precision | **0.65** [0.60, 0.70] | 0.46 [0.42, 0.51] |
+| `rubros` micro recall | **0.61** [0.56, 0.66] | 0.52 [0.47, 0.57] |
+| `is_works` precision | 0.88 [0.53, 0.98] | 0.52 [0.33, 0.71] |
+| `is_works` recall | 0.50 [0.27, 0.73] | 0.86 [0.60, 0.96] |
+| `region` accuracy | **0.80** [0.75, 0.84] | 0.53 [0.47, 0.58] |
+| `region` abstained | 0 | 0.45 [0.39, 0.50] |
+| `duration_months` within ±0.5 | 0.16 [0.11, 0.23] | 0.18 [0.12, 0.25] |
+| `duration_months` invented | 0.01 [0.00, 0.05] | 0.07 [0.04, 0.12] |
+| Cost per 1,000 tenders | 0 | US$0.57 |
+
+Bold marks a lead whose intervals don't overlap, or barely do. The cost is the run's 443,930 input and 15,227 output tokens at the paid list price of December 2026, US$0.30 and US$2.50 per million.
+
+- **The baseline agrees with the portal's categories more often than the LLM does.** Part of that lead may be learned coding habits. The portal files a driving course (`1080157-1-L125`) under "MAQUINARIA PARA GENERACIÓN Y DISTRIBUCIÓN DE ENERGÍA", and Gemini's answer, education and training, counts as a miss. The hand audit has to measure how often that happens.
+- **Gemini rarely names a wrong region.** It answers 166 of 300 rows and matches silver on 158 of them. It leaves the rest null, as the prompt asks when the text names no region.
+- **The works figures rest on 14 tenders,** so they don't separate the two.
+
 ## Quickstart
 
 ```bash
