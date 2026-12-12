@@ -6,6 +6,8 @@ Every rate carries a 95% Wilson interval.
 """
 
 import math
+import random
+import statistics
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -93,3 +95,36 @@ def overlap(silver: Iterable[str], predicted: Iterable[str]) -> tuple[int, int]:
 
 def micro_f1(counts: Sequence[tuple[int, int]]) -> float:
     return 2 * sum(shared for shared, _ in counts) / sum(size for _, size in counts)
+
+
+@dataclass(frozen=True)
+class Difference:
+    """Rubro micro-F1 of two arms on the same tenders, with a 95% interval for a minus b."""
+
+    n: int
+    a: float
+    b: float
+    low: float
+    high: float
+
+    def __str__(self) -> str:
+        return f"{self.a:.3f} - {self.b:.3f} = {self.a - self.b:+.3f} [{self.low:+.3f}, {self.high:+.3f}] (n={self.n})"
+
+
+def rubro_f1_difference(
+    items: list[BenchItem], a: dict[str, Prediction], b: dict[str, Prediction], resamples: int = 10_000, seed: int = 0
+) -> Difference:
+    """A paired percentile bootstrap over tenders: each resample scores both arms on the same draw.
+
+    A tender with no valid prediction counts as no rubros, so a failure costs recall instead of leaving the sample.
+    """
+
+    def counts(predictions: dict[str, Prediction]) -> list[tuple[int, int]]:
+        profiles = [p.profile if (p := predictions.get(i.code)) else None for i in items]
+        return [overlap(i.silver.rubros, p.rubros if p else []) for i, p in zip(items, profiles)]
+
+    counts_a, counts_b = counts(a), counts(b)
+    rng = random.Random(seed)
+    draws = (rng.choices(range(len(items)), k=len(items)) for _ in range(resamples))
+    cuts = statistics.quantiles((micro_f1([counts_a[i] for i in d]) - micro_f1([counts_b[i] for i in d]) for d in draws), n=40)
+    return Difference(len(items), micro_f1(counts_a), micro_f1(counts_b), cuts[0], cuts[-1])

@@ -111,6 +111,27 @@ Its agreement with silver overstates its accuracy, because it learns silver's co
 
 The baseline never abstains on `region`. It learns which buyer names go with which region, and silver is the buyer's region. The LLM prompt asks for null when the text doesn't name a region, so compare `region.accuracy` together with `region.abstained`.
 
+## Retrieval arm
+
+Does Gemini agree with the portal's `rubros` more often when it can see how similar past tenders were filed? `licita neighbours` finds each bench tender's 10 most similar awarded tenders from 2024-10 to 2025-2. It compares name and description by TF-IDF cosine over word 1–2-grams, and bench codes are dropped first. `licita extract --neighbours` then puts those 10 in the prompt, each with its name, its description cut at 500 characters, and its portal rubros. The prompt says that the portal's rubros can be wrong and that the model should judge the tender itself. The model, the options and the 300 tenders are the same as in the plain run.
+
+A third arm uses no LLM. It picks every rubro that holds at least a tuned share of the 10 neighbours' total similarity. It shows how much the retrieved labels explain on their own. `k` (at most 10) and the share were tuned on 2025-2, which gave `k` = 10 and 0.30.
+
+```bash
+licita extract bench/inputs-2025-3.jsonl --model gemini:gemini-3.5-flash-lite --neighbours bench/neighbours-2025-3.jsonl   # needs GEMINI_API_KEY
+licita neighbours bench/inputs-2025-3.jsonl    # rebuilds the neighbours file and the vote, needs ".[baseline]"
+```
+
+### Analysis plan
+
+This plan, the prompt and `k` were committed before the run on the bench.
+
+- **Primary:** `rubros` micro-F1 of Gemini with neighbours minus plain Gemini. The 95% interval is a paired percentile bootstrap over tenders, with 10,000 resamples and a fixed seed.
+- **Secondary:** the same difference against the neighbours-only vote and against the TF-IDF baseline.
+- **Near duplicates:** both are repeated without the 11 tenders whose nearest past tender has a cosine of 0.9 or more in the retrieval's own TF-IDF space.
+- **Failures:** a tender with no valid prediction counts as no rubros. The outcome counts are reported.
+- The run is one pass over the 300. Neither the prompt nor `k` is changed after seeing bench results.
+
 ## Known limits of the silver labels
 
 - `region` is the buying unit's region. A ministry in Santiago can tender work in Aysén.

@@ -11,11 +11,12 @@ from pathlib import Path
 
 from licita_bench import bulk, extract, neighbours
 from licita_bench.contracts import assemble
-from licita_bench.evaluate import report, score
+from licita_bench.evaluate import report, rubro_f1_difference, score
 from licita_bench.profile import BenchItem, TenderProfile
 
 RAW = Path("data/raw")
 BENCH = Path("bench")
+NEAR_DUPLICATE = 0.9
 
 
 def _items(path: Path) -> list[BenchItem]:
@@ -67,6 +68,20 @@ def cmd_eval(args: argparse.Namespace) -> None:
     for path in sorted((BENCH / "predictions").glob("*.jsonl")):
         print(f"\n## {path.stem}\n")
         print(report(score(items, extract.load_predictions(path))))
+
+
+def cmd_compare(args: argparse.Namespace) -> None:
+    items = _items(Path(args.inputs))
+    near = {c for c, found in extract.load_neighbours(Path(args.neighbours)).items() if found and found[0].similarity >= NEAR_DUPLICATE}
+    arm, *others = [extract.load_predictions(Path(p)) for p in (args.arm, *args.others)]
+    print(f"rubros micro-F1, {Path(args.arm).stem} minus each other arm, with a 95% paired bootstrap interval over tenders")
+    for title, rows in (
+        ("all tenders", items),
+        (f"without the {len(near)} tenders whose nearest past tender has cosine >= {NEAR_DUPLICATE}", [i for i in items if i.code not in near]),
+    ):
+        print(f"\n## {title}\n")
+        for path, other in zip(args.others, others):
+            print(f"{Path(path).stem:<45}  {rubro_f1_difference(rows, arm, other)}")
 
 
 def cmd_baseline(args: argparse.Namespace) -> None:
@@ -154,7 +169,7 @@ def cmd_neighbours(args: argparse.Namespace) -> None:
         "train_rows": len(train),
         "vote": {"k": k, "threshold": threshold, "holdout_rubro_micro_f1": round(holdout_f1, 4)},
         "bench_with_fewer_than_k_neighbours": sum(len(r.neighbours) < extract.RETRIEVAL.k for r in found),
-        "bench_near_duplicates_at_0.9": sum(r.neighbours[0].similarity >= 0.9 for r in found if r.neighbours),
+        "bench_near_duplicates_at_0.9": sum(r.neighbours[0].similarity >= NEAR_DUPLICATE for r in found if r.neighbours),
     }
     (BENCH / f"{name}.manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
     print(json.dumps(manifest, indent=2))
@@ -185,6 +200,13 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("eval", help="score every cached prediction file against silver labels")
     p.add_argument("inputs")
     p.set_defaults(func=cmd_eval)
+
+    p = sub.add_parser("compare", help="rubro micro-F1 of one predictions file minus others on the same tenders, with bootstrap intervals")
+    p.add_argument("inputs")
+    p.add_argument("arm", help="the predictions file under test")
+    p.add_argument("others", nargs="+", help="the predictions files to subtract")
+    p.add_argument("--neighbours", required=True, help="neighbours file, for the repeat without near duplicates")
+    p.set_defaults(func=cmd_compare)
 
     p = sub.add_parser("baseline", help="train TF-IDF + logistic regression on other months and predict the bench (extra: baseline)")
     p.add_argument("inputs")

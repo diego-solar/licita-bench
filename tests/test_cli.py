@@ -177,3 +177,16 @@ def test_published_run_resolves_from_its_cache(tmp_path, monkeypatch, server):
     cli.main(["extract", str(REPO / "bench/inputs-2025-3.jsonl"), "--model", "gemini:gemini-3.5-flash-lite"])
     assert server.requests == []
     assert [p.name for p in (tmp_path / "bench/predictions").iterdir()] == [published.name]
+
+
+def test_compare_repeats_without_near_duplicates(bench, past, capsys):
+    first, rest = past.read_text("utf-8").split("\n", 1)
+    past.write_text(first.replace("0.8", "0.9", 1) + "\n" + rest, "utf-8")
+    items = cli._items(bench / "inputs.jsonl")
+    right = [extract.Prediction(code=i.code, model="m", outcome="ok", profile=PROFILE) for i in items]
+    extract.dump(right, bench / "right.jsonl")
+    extract.dump([p.model_copy(update={"outcome": "invalid", "profile": None}) for p in right], bench / "failed.jsonl")
+    cli.main(["compare", "inputs.jsonl", "right.jsonl", "failed.jsonl", "right.jsonl", "--neighbours", "neighbours.jsonl"])
+    results = [line.split("  ")[-1] for line in capsys.readouterr().out.splitlines() if "(n=" in line]
+    assert [r.split("(n=")[1] for r in results] == ["40)", "40)", "39)", "39)"]
+    assert ["+1.000 [+1.000, +1.000]" in r for r in results] == [True, False, True, False]

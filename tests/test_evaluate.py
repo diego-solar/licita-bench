@@ -1,4 +1,4 @@
-from licita_bench.evaluate import Rate, score
+from licita_bench.evaluate import Rate, rubro_f1_difference, score
 from licita_bench.extract import Prediction, load_predictions
 from licita_bench.profile import BenchItem, TenderProfile
 
@@ -53,3 +53,22 @@ def test_later_cached_line_wins(tmp_path):
         "utf-8",
     )
     assert load_predictions(path)["a"].outcome == "ok"
+
+
+def test_f1_difference_pools_labels_and_charges_a_failure_as_no_rubros():
+    items = [item("a"), item("b", rubros=[MEDS, WORKS])]
+    right = {"a": ok("a"), "b": ok("b", rubros=[MEDS, WORKS])}
+    failed = {"a": ok("a"), "b": Prediction(code="b", model="m", outcome="invalid")}
+    d = rubro_f1_difference(items, right, failed)
+    # failed shares 1 label of 3 silver plus 1 predicted: 2 * 1 / 4
+    assert (d.n, d.a, d.b) == (2, 1.0, 0.5)
+    # a resample is a twice (no gap), b twice (1 against 0), or one of each
+    assert (d.low, d.high) == (0.0, 1.0)
+
+
+def test_f1_difference_is_paired():
+    items = [item(str(n), rubros=[MEDS] if n % 2 else [MEDS, WORKS]) for n in range(20)]
+    arm = {i.code: ok(i.code) for i in items}
+    d = rubro_f1_difference(items, arm, arm)
+    assert d.a == d.b < 1
+    assert (d.low, d.high) == (0.0, 0.0)  # unpaired draws would spread around 0
