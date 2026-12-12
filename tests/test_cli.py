@@ -65,3 +65,35 @@ def test_changed_request_does_not_reuse_or_touch_cached_rows(bench, server, monk
     assert old.read_text("utf-8") == saved
     [new] = set((bench / "bench/predictions").iterdir()) - {old}
     assert [json.loads(line)["code"].rsplit("-", 1)[0] for line in new.read_text("utf-8").splitlines()] == before
+
+
+def rate_limited(quota_id):
+    """A 429 shaped like Gemini's, asking for no wait."""
+    return 429, [{"error": {"code": 429, "details": [{"violations": [{"quotaId": quota_id}]}, {"retryDelay": "0s"}]}}]
+
+
+def outcomes(bench):
+    [path] = (bench / "bench/predictions").iterdir()
+    return [json.loads(line)["outcome"] for line in path.read_text("utf-8").splitlines()]
+
+
+def test_per_minute_limit_is_retried_not_recorded(bench, server):
+    server.queue = [rate_limited("GenerateRequestsPerMinutePerProjectPerModel-FreeTier"), (503, {"error": "overloaded"}, {"Retry-After": "0"})]
+    run_extract("--limit", "2")
+    sent = asked(server)
+    assert len(sent) == 4 and len(set(sent)) == 2
+    assert outcomes(bench) == ["ok", "ok"]
+
+
+def test_spent_daily_quota_stops_the_run_and_a_rerun_resumes(bench, server):
+    server.queue = [server.reply, rate_limited("GenerateRequestsPerDayPerProjectPerModel-FreeTier")]
+    with pytest.raises(SystemExit) as stop:
+        run_extract("--limit", "3")
+    assert stop.value.code  # a non-zero exit
+    first, second = asked(server)
+    assert outcomes(bench) == ["ok"]
+
+    run_extract("--limit", "3")
+    resumed = asked(server)
+    assert resumed[0] == second and first not in resumed
+    assert outcomes(bench) == ["ok", "ok", "ok"]

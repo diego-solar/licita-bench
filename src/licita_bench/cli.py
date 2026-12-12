@@ -52,7 +52,10 @@ def cmd_extract(args: argparse.Namespace) -> None:
     items = items[: args.limit] if args.limit else items
     predict = extract.backend(args.model)
     out = BENCH / "predictions" / extract.filename(args.model, extract.request_hash(args.model))
-    print(f"{extract.run(items, predict, out)} model calls -> {out}")
+    try:
+        print(f"{extract.run(items, predict, out)} model calls -> {out}")
+    except extract.QuotaExhausted as e:
+        sys.exit(f"daily quota spent; finished rows are in {out}, and a rerun after the reset resumes\n{e}")
 
 
 def cmd_eval(args: argparse.Namespace) -> None:

@@ -23,7 +23,7 @@ licita extract bench/inputs-2025-3.jsonl --model ollama:qwen2.5:3b --limit 30   
 licita eval bench/inputs-2025-3.jsonl          # scores every file in bench/predictions/, no API key needed
 ```
 
-`extract` caches one JSON line per tender under `bench/predictions/<provider>-<model>.<request hash>.jsonl`. Reruns only call the model for rows that are missing or that failed. The hash covers the prompt, the schema and the request options, so changing any of them starts a new file.
+`extract` caches one JSON line per tender under `bench/predictions/<provider>-<model>.<request hash>.jsonl`. Reruns only call the model for rows that are missing or that failed. The hash covers the prompt, the schema and the request options, so changing any of them starts a new file. A per-minute rate limit is waited out. A spent daily quota stops the run, and the same command resumes it after the reset.
 
 `--limit` runs a fixed random sample of the bench, and a larger limit extends a smaller one. Only 14 of the 300 tenders are works, so a small sample says little about `is_works` precision and recall.
 
