@@ -7,8 +7,10 @@ OpenAI-compatible provider reads `<PROVIDER>_BASE_URL` and `<PROVIDER>_API_KEY`.
 The anthropic package is imported only for an anthropic spec, so a local run needs
 neither the package nor a key.
 
-Outcomes are cached per (model, code), so a rerun only calls the model for missing
-rows, and `licita eval` works from committed predictions with no API key.
+Outcomes are cached per (model, request, code), so a rerun only calls the model for
+missing rows, and `licita eval` works from committed predictions with no API key.
+A hash of the request is part of the predictions file name, so a changed prompt,
+schema or option starts a new file instead of mixing with older answers.
 No fallback is configured: a fallback would silently swap the model under test, so
 every failure is recorded as its own outcome instead.
 
@@ -28,6 +30,7 @@ model must read the 58 rubro names before it can pick one. Connection errors
 and timeouts are not outcomes; they stop the run, and a rerun resumes it.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -35,7 +38,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
@@ -85,17 +88,31 @@ def _prompt(item: BenchItem) -> str:
     return f"<name>{item.name}</name>\n<description>{item.description}</description>"
 
 
+def _anthropic_request(model: str, prompt: str) -> dict[str, Any]:
+    return {"model": model, "max_tokens": MAX_TOKENS, "system": SYSTEM, "messages": [{"role": "user", "content": prompt}]}
+
+
+def _chat_request(options: dict[str, int], model: str, prompt: str) -> dict[str, Any]:
+    return {
+        "model": model,
+        **options,
+        "messages": [{"role": "system", "content": SYSTEM_WITH_SCHEMA}, {"role": "user", "content": prompt}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "TenderProfile", "strict": True, "schema": SCHEMA}},
+    }
+
+
+def request_hash(spec: str) -> str:
+    """Identifies everything a spec sends except the tender: prompt, schema, options and model."""
+    provider, _, model = spec.partition(":")
+    request = _anthropic_request(model, "") if provider == "anthropic" else _chat_request(OPENAI_COMPATIBLE[provider][1], model, "")
+    return hashlib.sha256(json.dumps([request, SCHEMA], sort_keys=True).encode()).hexdigest()[:8]
+
+
 def predict_anthropic(client: "anthropic.Anthropic", model: str, item: BenchItem) -> Prediction:
     import anthropic
 
     try:
-        response = client.messages.parse(
-            model=model,
-            max_tokens=MAX_TOKENS,
-            system=SYSTEM,
-            messages=[{"role": "user", "content": _prompt(item)}],
-            output_format=TenderProfile,
-        )
+        response = client.messages.parse(**_anthropic_request(model, _prompt(item)), output_format=TenderProfile)
     except ValidationError as e:
         return Prediction(code=item.code, model=model, outcome="invalid", error=str(e)[:500])
     except anthropic.APIStatusError as e:
@@ -111,12 +128,7 @@ def predict_anthropic(client: "anthropic.Anthropic", model: str, item: BenchItem
 
 def predict_chat(base_url: str, api_key: str | None, options: dict[str, int], model: str, item: BenchItem) -> Prediction:
     """One OpenAI-compatible chat completion, constrained to TenderProfile's JSON schema."""
-    body = {
-        "model": model,
-        **options,
-        "messages": [{"role": "system", "content": SYSTEM_WITH_SCHEMA}, {"role": "user", "content": _prompt(item)}],
-        "response_format": {"type": "json_schema", "json_schema": {"name": "TenderProfile", "strict": True, "schema": SCHEMA}},
-    }
+    body = _chat_request(options, model, _prompt(item))
     headers = {"Content-Type": "application/json"} | ({"Authorization": f"Bearer {api_key}"} if api_key else {})
     request = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", json.dumps(body).encode(), headers)
     try:
@@ -155,9 +167,9 @@ def backend(spec: str) -> Predict:
     raise ValueError(f"model spec must be <provider>:<model> with provider one of {providers}; got {spec!r}")
 
 
-def filename(spec: str) -> str:
-    """A predictions file name for a spec. Colons and slashes are not portable in file names."""
-    return re.sub(r"[^\w.-]+", "-", spec) + ".jsonl"
+def filename(spec: str, request: str = "") -> str:
+    """A predictions file name for a spec and request hash. Colons and slashes are not portable in file names."""
+    return re.sub(r"[^\w.-]+", "-", spec) + (f".{request}" if request else "") + ".jsonl"
 
 
 def load_predictions(path: Path) -> dict[str, Prediction]:
