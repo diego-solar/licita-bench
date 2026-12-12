@@ -13,26 +13,27 @@ Existing Mercado Público projects are API clients and SDKs. This one is about d
 
 ## Results
 
-Agreement with silver on the 300 tenders of 2025-3, with 95% Wilson intervals. `licita eval bench/inputs-2025-3.jsonl` prints every metric from the committed predictions.
+Agreement with silver on the 300 tenders of 2025-3, with 95% Wilson intervals. `licita eval bench/inputs-2025-3.jsonl` prints every metric from the committed predictions except micro-F1, which `licita compare` prints.
 
-| Metric | TF-IDF baseline | `gemini-3.5-flash-lite` |
-| --- | --- | --- |
-| Valid outputs | 300/300 | 300/300 |
-| `rubros` micro precision | **0.65** [0.60, 0.70] | 0.46 [0.42, 0.51] |
-| `rubros` micro recall | 0.61 [0.56, 0.66] | 0.52 [0.47, 0.57] |
-| `is_works` precision | 0.88 [0.53, 0.98] | 0.52 [0.33, 0.71] |
-| `is_works` recall | 0.50 [0.27, 0.73] | 0.86 [0.60, 0.96] |
-| `region` accuracy | **0.80** [0.75, 0.84] | 0.53 [0.47, 0.58] |
-| `region` abstained | 0 | 0.45 [0.39, 0.50] |
-| `duration_months` within ±0.5 | 0.16 [0.11, 0.23] | 0.18 [0.12, 0.25] |
-| `duration_months` invented | 0.01 [0.00, 0.05] | 0.07 [0.04, 0.12] |
-| Cost per 1,000 tenders | 0 | US$0.57 |
+| Metric | TF-IDF baseline | Neighbours only | `gemini-3.5-flash-lite` | `gemini-3.5-flash-lite` with neighbours |
+| --- | --- | --- | --- | --- |
+| Valid outputs | 300/300 | 300/300 | 300/300 | 300/300 |
+| `rubros` micro precision | 0.65 [0.60, 0.70] | 0.54 [0.49, 0.59] | 0.46 [0.42, 0.51] | 0.59 [0.54, 0.64] |
+| `rubros` micro recall | 0.61 [0.56, 0.66] | 0.56 [0.51, 0.61] | 0.52 [0.47, 0.57] | 0.64 [0.59, 0.69] |
+| `rubros` micro-F1 | 0.632 | 0.550 | 0.492 | 0.615 |
+| `is_works` precision | 0.88 [0.53, 0.98] | n/a | 0.52 [0.33, 0.71] | 0.63 [0.41, 0.81] |
+| `is_works` recall | 0.50 [0.27, 0.73] | n/a | 0.86 [0.60, 0.96] | 0.86 [0.60, 0.96] |
+| `region` accuracy | **0.80** [0.75, 0.84] | n/a | 0.53 [0.47, 0.58] | 0.55 [0.50, 0.61] |
+| `region` abstained | 0 | n/a | 0.45 [0.39, 0.50] | 0.42 [0.36, 0.47] |
+| `duration_months` within ±0.5 | 0.16 [0.11, 0.23] | n/a | 0.18 [0.12, 0.25] | 0.18 [0.12, 0.25] |
+| `duration_months` invented | 0.01 [0.00, 0.05] | n/a | 0.07 [0.04, 0.12] | 0.05 [0.03, 0.10] |
+| Cost per 1,000 tenders | 0 | 0 | US$0.57 | US$1.00 |
 
-Bold marks a lead whose intervals don't overlap. The cost is the run's 443,930 input and 15,227 output tokens at the paid list price of December 2026, US$0.30 and US$2.50 per million.
+Bold marks a lead over every other column whose intervals don't overlap. The neighbours-only arm predicts `rubros` alone, so ignore the other fields that `licita eval` prints for it. The costs use the paid list price of December 2026, US$0.30 per million input tokens and US$2.50 per million output tokens. The plain Gemini run used 443,930 input and 15,227 output tokens. The run with neighbours used 847,005 and 17,801. The last two columns differ only in the past tenders added to the prompt, which the [retrieval arm](#retrieval-arm) section explains.
 
-- **The baseline agrees with the portal's categories more often than the LLM does.** Part of that lead may be learned coding habits. The portal files a driving course (`1080157-1-L125`) under "MAQUINARIA PARA GENERACIÓN Y DISTRIBUCIÓN DE ENERGÍA", and Gemini's answer, education and training, counts as a miss. The hand audit has to measure how often that happens.
-- **Gemini rarely names a wrong region.** It answers 166 of 300 rows and matches silver on 158 of them. It leaves the rest null, as the prompt asks when the text names no region.
-- **The works figures rest on 14 tenders,** so they don't separate the two.
+- **The baseline agrees with the portal's categories more often than plain Gemini does.** Part of that lead may be learned coding habits. The portal files a driving course (`1080157-1-L125`) under "MAQUINARIA PARA GENERACIÓN Y DISTRIBUCIÓN DE ENERGÍA", and Gemini's answer, education and training, counts as a miss. The hand audit has to measure how often that happens.
+- **Gemini rarely names a wrong region.** Without neighbours, it answers 166 of 300 rows and matches silver on 158 of them. It leaves the rest null, as the prompt asks when the text names no region.
+- **The works figures rest on 14 tenders,** so they don't separate the models.
 
 ## Quickstart
 
@@ -131,6 +132,32 @@ This plan, the prompt and `k` were committed before the run on the bench.
 - **Near duplicates:** both are repeated without the 11 tenders whose nearest past tender has a cosine of 0.9 or more in the retrieval's own TF-IDF space.
 - **Failures:** a tender with no valid prediction counts as no rubros. The outcome counts are reported.
 - The run is one pass over the 300. Neither the prompt nor `k` is changed after seeing bench results.
+
+### Result
+
+With neighbours in the prompt, Gemini agrees with the portal's `rubros` more often than without them.
+
+| `rubros` micro-F1 of Gemini with neighbours, minus | All 300 tenders | Without the 11 near duplicates |
+| --- | --- | --- |
+| plain Gemini (primary) | +0.123 [+0.087, +0.159] | +0.120 [+0.085, +0.156] |
+| neighbours-only vote | +0.065 [+0.011, +0.117] | +0.073 [+0.017, +0.127] |
+| TF-IDF baseline | -0.018 [-0.062, +0.029] | -0.010 [-0.055, +0.038] |
+
+This command prints the table from the committed predictions, with no key:
+
+```bash
+licita compare bench/inputs-2025-3.jsonl \
+  bench/predictions/gemini-gemini-3.5-flash-lite.neighbours.47873378.jsonl \
+  bench/predictions/gemini-gemini-3.5-flash-lite.0a834e50.jsonl \
+  bench/predictions/neighbours-vote.jsonl \
+  bench/predictions/baseline-tfidf-lr.jsonl \
+  --neighbours bench/neighbours-2025-3.jsonl
+```
+
+- **The gain may be copied noise.** Agreement with silver is not accuracy. The neighbours carry the portal's own coding habits and mistakes, and a model that repeats them scores higher here without reading any better. A count made after the run doesn't rule that out. Gemini gained 53 silver rubros and lost 10, and all 53 were among the neighbours' labels. The hand audit is what can settle it.
+- **Gemini beats a vote over the same 10 neighbours, but not clearly a wider vote.** Of the vote sizes tried up to 50, 30 neighbours scores best on 2025-2. Against that vote, the lead is +0.037 [-0.017, +0.089]. This check was made after the run and is not in the plan, and the committed commands don't print it.
+- **There is no measurable difference from the TF-IDF baseline.** The interval includes zero with and without the near duplicates, and the baseline makes no API calls.
+- **This is one run of one model.** Gemini's temperature is not pinned, so a second run would differ somewhat. Nothing here says how another model would respond to neighbours.
 
 ## Known limits of the silver labels
 

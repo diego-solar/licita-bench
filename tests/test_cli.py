@@ -168,13 +168,21 @@ def test_a_tender_without_neighbours_stops_the_run(past, server):
     assert stop.value.code and server.requests == []
 
 
-def test_published_run_resolves_from_its_cache(tmp_path, monkeypatch, server):
-    published = REPO / "bench/predictions/gemini-gemini-3.5-flash-lite.0a834e50.jsonl"
+@pytest.mark.parametrize(
+    "name, options",
+    [
+        ("gemini-gemini-3.5-flash-lite.0a834e50.jsonl", []),
+        ("gemini-gemini-3.5-flash-lite.neighbours.47873378.jsonl", ["--neighbours", str(REPO / "bench/neighbours-2025-3.jsonl")]),
+    ],
+    ids=["plain", "neighbours"],
+)
+def test_published_run_resolves_from_its_cache(tmp_path, monkeypatch, server, name, options):
+    published = REPO / "bench/predictions" / name
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GEMINI_BASE_URL", os.environ["OPENAI_BASE_URL"])  # a miss must never reach the real API
     (tmp_path / "bench/predictions").mkdir(parents=True)
     shutil.copy(published, tmp_path / "bench/predictions")
-    cli.main(["extract", str(REPO / "bench/inputs-2025-3.jsonl"), "--model", "gemini:gemini-3.5-flash-lite"])
+    cli.main(["extract", str(REPO / "bench/inputs-2025-3.jsonl"), "--model", "gemini:gemini-3.5-flash-lite", *options])
     assert server.requests == []
     assert [p.name for p in (tmp_path / "bench/predictions").iterdir()] == [published.name]
 
