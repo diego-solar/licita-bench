@@ -31,7 +31,7 @@ Agreement with silver on the 300 tenders of 2025-3, with 95% Wilson intervals. `
 
 Bold marks a lead over every other column whose intervals don't overlap. The neighbours-only arm predicts `rubros` alone, so ignore the other fields that `licita eval` prints for it. The costs use the paid list price of December 2026, US$0.30 per million input tokens and US$2.50 per million output tokens. The plain Gemini run used 443,930 input and 15,227 output tokens. The run with neighbours used 847,005 and 17,801. The last two columns differ only in the past tenders added to the prompt, which the [retrieval arm](#retrieval-arm) section explains.
 
-- **The baseline agrees with the portal's categories more often than plain Gemini does.** Part of that lead may be learned coding habits. The portal files a driving course (`1080157-1-L125`) under "MAQUINARIA PARA GENERACIÓN Y DISTRIBUCIÓN DE ENERGÍA", and Gemini's answer, education and training, counts as a miss. The hand audit has to measure how often that happens.
+- **The baseline agrees with the portal's categories more often than plain Gemini does.** Part of that lead may be learned coding habits. When a buyer picks a product code that doesn't match the purchase, a model that reads the text correctly counts as a miss. The hand audit has to measure how often that happens.
 - **Gemini rarely names a wrong region.** Without neighbours, it answers 166 of 300 rows and matches silver on 158 of them. It leaves the rest null, as the prompt asks when the text names no region.
 - **The works figures rest on 14 tenders,** so they don't separate the models.
 
@@ -108,7 +108,7 @@ licita baseline bench/inputs-2025-3.jsonl      # downloads 2024-10..2025-2 (~95 
 
 It reads only the name and description, which is the text the LLM gets. It uses TF-IDF over word 1–2-grams and character 3–5-grams, then logistic regression: one-vs-rest for `rubros` and `region`, binary for `is_works`. `duration_months` comes from a regex that reads the first `N meses`, `N días` or `N años` in the text, and abstains when there's none. It trains on awarded tenders from 2024-10 to 2025-1, then tunes the rubro threshold for micro-F1 on 2025-2, which it holds out. Then it refits on all five months, about 42k tenders. A full run takes about 12 minutes on a laptop CPU, almost all of it fitting; predicting 300 rows takes half a second. The bench is never used for tuning, and bench codes are dropped from training. `bench/baseline-2025-3.manifest.json` records the training size, the threshold, timings, and each bench row's cosine similarity to its nearest training tender. Repeat tenders across months make that similarity high.
 
-Its agreement with silver overstates its accuracy, because it learns silver's coding habits, errors included. When a buyer files pest control (`1002588-19-LP25`) under "SERVICIOS DE CONSTRUCCIÓN Y MANTENIMIENTO", the classifier learns to do the same, and silver then counts that as a hit. An LLM that reads the text correctly is marked wrong on that row. Where the baseline beats an LLM, part of the gap can be this inherited noise, not better reading. The hand audit is what separates the two.
+Its agreement with silver overstates its accuracy, because it learns silver's coding habits, errors included. When buyers often file a kind of purchase under the wrong category, the classifier learns to do the same, and silver then counts that as a hit. An LLM that reads the text correctly is marked wrong on that row. Where the baseline beats an LLM, part of the gap can be this inherited noise, not better reading. The hand audit is what separates the two.
 
 The baseline never abstains on `region`. It learns which buyer names go with which region, and silver is the buyer's region. The LLM prompt asks for null when the text doesn't name a region, so compare `region.accuracy` together with `region.abstained`.
 
@@ -125,7 +125,7 @@ licita neighbours bench/inputs-2025-3.jsonl    # rebuilds the neighbours file an
 
 ### Analysis plan
 
-This plan, the prompt and `k` were committed before the run on the bench.
+This plan, the prompt and `k` were committed in `91b378d`, before any Gemini call with neighbours.
 
 - **Primary:** `rubros` micro-F1 of Gemini with neighbours minus plain Gemini. The 95% interval is a paired percentile bootstrap over tenders, with 10,000 resamples and a fixed seed.
 - **Secondary:** the same difference against the neighbours-only vote and against the TF-IDF baseline.
