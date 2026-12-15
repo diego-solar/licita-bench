@@ -46,7 +46,7 @@ licita extract bench/inputs-2025-3.jsonl --model ollama:qwen2.5:3b --limit 30   
 licita eval bench/inputs-2025-3.jsonl          # scores every file in bench/predictions/, no API key needed
 ```
 
-`extract` caches one JSON line per tender under `bench/predictions/<provider>-<model>.<request hash>.jsonl`. Reruns only call the model for rows that are missing or that failed. The hash covers the prompt, the schema and the request options, so changing any of them starts a new file. A per-minute rate limit is waited out. A spent daily quota stops the run, and the same command resumes it after the reset.
+`extract` caches one JSON line per tender under `bench/predictions/<provider>-<model>.<request hash>.jsonl`. Reruns only call the model for rows that are missing or that failed. The hash covers the prompt, the schema and the request options, so changing any of them starts a new file. A 429 or 503 is retried up to 3 times, after at least the wait the server asks for. A spent daily quota, or a 429 that does not clear, stops the run, and the same command resumes it later.
 
 `--limit` runs a fixed random sample of the bench, and a larger limit extends a smaller one. Only 14 of the 300 tenders are works, so a small sample says little about `is_works` precision and recall.
 
@@ -63,6 +63,12 @@ licita eval bench/inputs-2025-3.jsonl          # scores every file in bench/pred
 | `openai` | `openai:<model>` | `OPENAI_API_KEY`, and `OPENAI_BASE_URL` for any other OpenAI-compatible server |
 
 OpenAI-compatible providers get the `TenderProfile` JSON schema twice: as `response_format`, which local servers enforce as a decoding grammar, and as text in the system prompt, because a grammar alone never shows the model the 58 rubro names. Each reply is validated with Pydantic at the boundary. The module docstring of `extract.py` maps each provider's stop reasons to the four outcomes. Local servers never refuse, so their refusal rate is 0 by construction.
+
+### Gemini rate limits
+
+Google counts requests per project and model, failed ones included, and shows the limits only in [AI Studio](https://aistudio.google.com/rate-limit). `LIMITS` in `src/licita_bench/extract.py` holds the free-tier ones: 15 a minute and 500 a day for `gemini-3.5-flash-lite`. A run sends one request at a time, evenly spaced at one a minute under the limit (4.3 seconds apart for that model), retries included, and at most the daily limit in all. At that pace 300 tenders take at least 21 minutes.
+
+The spacing and the cap are per run. Another run at the same time, or another tool on the same project and model, shares the limits without being counted. Two full runs in one day need 600 requests, so the second one stops on Google's daily 429 and has to be resumed the next day.
 
 ## Data source
 

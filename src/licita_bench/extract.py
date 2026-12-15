@@ -26,15 +26,18 @@ How each provider's response maps to an outcome:
 Local servers (Ollama, llama.cpp, vLLM) never refuse, so their refusal rate is 0 by
 construction. They enforce the schema as a decoding grammar without showing it
 to the model, so the OpenAI-compatible prompt carries the schema as text: the
-model must read the 58 rubro names before it can pick one. Connection errors,
-timeouts and a spent daily quota are not outcomes; they stop the run, and a rerun
-resumes it. A 429 or 503 from an OpenAI-compatible provider is retried first, and
-becomes api_error only when the retries run out.
+model must read the 58 rubro names before it can pick one. Connection errors and
+timeouts are not outcomes; they stop the run, and a rerun resumes it. So does
+QuotaExhausted: a spent daily quota, a 429 that outlasts its retries, or the run's
+own request cap. A 503 from an OpenAI-compatible provider is retried first, and
+becomes api_error only when the retries run out. A Gemini run spaces its requests
+to stay under the model's per-minute limit (LIMITS, Gate).
 """
 
 import hashlib
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -75,16 +78,39 @@ OPENAI_COMPATIBLE = {
     "llamacpp": ("http://localhost:8080/v1", LOCAL),
 }
 
-RETRIES = 6
+# Gemini's free-tier (requests per minute, requests per day), as AI Studio showed them for this project on 2026-12-13.
+# Google publishes no per-model table: https://aistudio.google.com/rate-limit. They apply per project and model, so
+# another tool on the same project and model shares them. On a paid tier, raise them here.
+LIMITS = {"gemini-3.5-flash-lite": (15, 500), "gemini-3.8-flash": (5, 20)}
+GEMINI_DEFAULT = (5, 20)  # a Gemini model not listed above
+RETRIES = 3  # a failed request counts against the daily quota too
 MAX_WAIT_SECONDS = 120.0
 
 
 class QuotaExhausted(RuntimeError):
-    """The provider's daily quota is spent, so retrying before the reset can't help."""
+    """No more requests now: the daily quota is spent, a 429 outlasted its retries, or the run reached its request cap."""
 
 
 class HTTPFailure(RuntimeError):
     """An HTTP error status that retries did not clear."""
+
+
+class Gate:
+    """Called before every request, retries included. Spaces requests evenly at one a minute under `rpm`, so a request
+    that arrives early or late does not break the limit, and stops the run after `rpd` requests."""
+
+    def __init__(self, rpm: int, rpd: int) -> None:
+        self.interval = 60 / max(rpm - 1, 1)
+        self.cap = self.left = rpd
+        self.last = float("-inf")
+
+    def __call__(self) -> None:
+        if self.left == 0:
+            raise QuotaExhausted(f"this run sent its cap of {self.cap} requests, the model's daily limit")
+        if (pause := self.last + self.interval - time.monotonic()) > 0:
+            time.sleep(pause)
+        self.last = time.monotonic()
+        self.left -= 1
 
 
 class Prediction(BaseModel):
@@ -142,9 +168,21 @@ def predict_anthropic(client: "anthropic.Anthropic", model: str, item: BenchItem
     return Prediction(code=item.code, model=model, outcome="ok", profile=response.parsed_output, **usage)
 
 
-def _post(request: urllib.request.Request) -> dict[str, Any]:
-    """The JSON reply. Waits out 429 and 503 for as long as the server asks, else 5 s doubling."""
+def _server_delay(retry_after: str | None, body: str) -> float | None:
+    """Seconds the server asks to wait, from Retry-After or Gemini's retryDelay. A Retry-After that is a date is ignored."""
+    if retry_after and re.fullmatch(r"\d+(\.\d+)?", retry_after):
+        return float(retry_after)
+    in_body = re.search(r'"retryDelay":\s*"([\d.]+)s"', body)
+    return float(in_body[1]) if in_body else None
+
+
+def _post(request: urllib.request.Request, gate: Gate | None = None) -> dict[str, Any]:
+    """The JSON reply. A 429 or 503 waits at least as long as the server asks (else 5 s doubling), plus up to a quarter
+    more as jitter, and is retried up to RETRIES times, or not at all when the server asks for more than MAX_WAIT_SECONDS.
+    A spent daily quota or a 429 that is not retried raises QuotaExhausted; any other failure raises HTTPFailure."""
     for attempt in range(RETRIES + 1):
+        if gate:
+            gate()
         try:
             with urllib.request.urlopen(request, timeout=900) as r:
                 return json.load(r)
@@ -152,23 +190,26 @@ def _post(request: urllib.request.Request) -> dict[str, Any]:
             body = e.read().decode(errors="replace")
             if e.code == 429 and "PerDay" in body:  # Gemini names the quota in the error body
                 raise QuotaExhausted(body[:500]) from None
-            if e.code not in (429, 503) or attempt == RETRIES:
+            asked = _server_delay(e.headers.get("Retry-After"), body)
+            if e.code not in (429, 503) or attempt == RETRIES or (asked or 0) > MAX_WAIT_SECONDS:
+                if e.code == 429:
+                    raise QuotaExhausted(f"HTTP 429 after {attempt} retries: {body}"[:500]) from None
                 raise HTTPFailure(f"{e.code}: {body}"[:500]) from None
-            in_body = re.search(r'"retryDelay":\s*"([\d.]+)s"', body)
-            asked = e.headers.get("Retry-After") or (in_body and in_body[1])
-            wait = min(float(asked) if asked else 5.0 * 2**attempt, MAX_WAIT_SECONDS)
-            print(f"HTTP {e.code}, retry {attempt + 1}/{RETRIES} in {wait:.0f} s", file=sys.stderr, flush=True)
+            wait = (5.0 * 2**attempt if asked is None else asked) * random.uniform(1, 1.25)
+            quota = re.search(r"Quota exceeded for metric: ([^,]+), limit: (\d+)", body)
+            detail = f" ({quota[1]}, limit {quota[2]})" if quota else ""
+            print(f"HTTP {e.code}, retry {attempt + 1}/{RETRIES} in {wait:.0f} s{detail}", file=sys.stderr, flush=True)
             time.sleep(wait)
     raise AssertionError("unreachable")
 
 
-def predict_chat(base_url: str, api_key: str | None, options: dict[str, int], model: str, item: BenchItem) -> Prediction:
+def predict_chat(base_url: str, api_key: str | None, options: dict[str, int], model: str, item: BenchItem, gate: Gate | None = None) -> Prediction:
     """One OpenAI-compatible chat completion, constrained to TenderProfile's JSON schema."""
     body = _chat_request(options, model, _prompt(item))
     headers = {"Content-Type": "application/json"} | ({"Authorization": f"Bearer {api_key}"} if api_key else {})
     request = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", json.dumps(body).encode(), headers)
     try:
-        response = _post(request)
+        response = _post(request, gate)
     except HTTPFailure as e:
         return Prediction(code=item.code, model=model, outcome="api_error", error=str(e))
     usage = response.get("usage") or {}
@@ -200,7 +241,8 @@ def backend(spec: str) -> Predict:
         default_url, options = OPENAI_COMPATIBLE[provider]
         base_url = os.environ.get(f"{provider.upper()}_BASE_URL", default_url)
         api_key = os.environ.get(f"{provider.upper()}_API_KEY")
-        return lambda item: predict_chat(base_url, api_key, options, model, item)
+        gate = Gate(*LIMITS.get(model, GEMINI_DEFAULT)) if provider == "gemini" else None
+        return lambda item: predict_chat(base_url, api_key, options, model, item, gate)
     providers = ", ".join(["anthropic", *OPENAI_COMPATIBLE])
     raise ValueError(f"model spec must be <provider>:<model> with provider one of {providers}; got {spec!r}")
 

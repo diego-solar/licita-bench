@@ -55,7 +55,7 @@ def cmd_extract(args: argparse.Namespace) -> None:
     try:
         print(f"{extract.run(items, predict, out)} model calls -> {out}")
     except extract.QuotaExhausted as e:
-        sys.exit(f"daily quota spent; finished rows are in {out}, and a rerun after the reset resumes\n{e}")
+        sys.exit(f"stopped early; finished rows are in {out}, and a rerun resumes. A daily quota resets at midnight Pacific.\n{e}")
 
 
 def cmd_eval(args: argparse.Namespace) -> None:
